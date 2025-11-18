@@ -843,7 +843,7 @@ def sound_event_detection(args):
     print(f"⏲  🗃️  Reminder: input file duration: \033[1;34m{duration}\033[0m")
 
 if __name__ == '__main__':
-    print(f"Eventogrammer, version 6.0.14. Recently changed: * idempotency * Conversion to MP3, if no input media duration detected * Conversion to aac audio codec, always")
+    print(f"Eventogrammer, version 6.1.1. Recently changed:  * Conversion to aac audio codec, always * Using new logic for key audio events")
 
  
     print(f"Notes: a file of duration of 30 mins requires 6GB RAM to process, with the processing time ratio: 1 second of orignal duration : 10 seconds to process on a regular 200 GFLOPs, 4 core CPU. This script is an adaptation of: https://github.com/qiuqiangkong/audioset_tagging_cnn so see there if something be amiss.")
