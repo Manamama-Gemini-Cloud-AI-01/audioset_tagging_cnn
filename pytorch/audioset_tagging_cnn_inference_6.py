@@ -505,9 +505,10 @@ def sound_event_detection(args):
                     print(f"\033[1;31mError in chunk at {start}: {e}\033[0m")
                     continue
             
-            # 2. Stream High-Res CSV
+            # 2. Stream downsampled CSV - keeps ALL classes but makes file ~20x smaller
             chunk_start_time = start / sample_rate
-            for i in range(len(chunk_out)):
+            csv_downsample = max(1, frames_per_second // args.csv_fps)  # e.g. 100//5 = 20
+            for i in range(0, len(chunk_out), csv_downsample):
                 timestamp = chunk_start_time + (i / frames_per_second)
                 writer.writerow([round(timestamp, 3)] + chunk_out[i].tolist())
             
@@ -543,7 +544,7 @@ def sound_event_detection(args):
     frames_num = len(framewise_output)
     
     print(f'Aggregation complete. Internal RAM resolution: \033[1;34m{frames_per_second} FPS\033[1;0m')
-
+    left_frac = 0.08   # ← ADD THIS LINE  (or 0.05–0.1, it controls left margin for y-labels)       
     # Static PNG visualization
     sorted_indexes = np.argsort(np.max(framewise_output, axis=0))[::-1]
     top_k = 10
@@ -554,6 +555,18 @@ def sound_event_detection(args):
     dpi = 100
     fig = plt.figure(figsize=(fig_width_px / dpi, fig_height_px / dpi), dpi=dpi)
     
+    #Manually added as Gemini AI removed too much, see https://github.com/Manamama-Gemini-Cloud-AI-01/audioset_tagging_cnn/commit/ef86ff73358738fdc574760b0dc09861cf41fc6e#diff-3e236fb7743cdfdcc5b24001492a8ffb617084e752dab31bb68a89d5462385bb version how it used to be: 
+    pad_px = 8
+    left_margin_px = int(max_label_width_px + pad_px + 6)
+    fig_w_in = fig.get_size_inches()[0]
+    fig_w_px = fig_w_in * dpi
+    left_frac = left_margin_px / fig_w_px
+    if left_frac < 0:
+        left_frac = 0.0
+    if left_frac > 0.45:
+        left_frac = 0.45
+        
+        
     # Use the downsampled indices for the plot
     gs = fig.add_gridspec(2, 1, height_ratios=[1, 1], left=left_frac, right=1.0, top=0.95, bottom=0.08, hspace=0.05)
     axs = [fig.add_subplot(gs[0]), fig.add_subplot(gs[1])]
@@ -891,6 +904,15 @@ def sound_event_detection(args):
                 ax.axvline(x=marker_x, color='red', linewidth=2, alpha=0.8)
 
             fig.canvas.draw()
+            renderer = fig.canvas.get_renderer()
+            max_label_width_px = 0
+            for lbl in axs[1].yaxis.get_majorticklabels():
+                bbox = lbl.get_window_extent(renderer=renderer)
+                w = bbox.width
+                if w > max_label_width_px:
+                    max_label_width_px = w
+                    
+            
             img = np.frombuffer(fig.canvas.buffer_rgba(), dtype=np.uint8)
             img = img.reshape((fig_height_px, fig_width_px, 4))[:, :, :3]  # Drop alpha channel
             plt.close(fig)
@@ -1038,6 +1060,11 @@ if __name__ == '__main__':
                         help='Duration of sliding window for the dynamic eventogram (in seconds)')
     parser.add_argument('--use_adaptive_window', action='store_true', default=False,
                         help='Use adaptive window size based on the event boundaries')
+    parser.add_argument('--csv_fps', type=int, default=5,
+                        help='FPS to write to full_event_log.csv (default 5). '
+                             'Use 100 for full resolution (very large file). '
+                             '5 is enough for Shapash + outlier detection.')
+                        
 
     args = parser.parse_args()
     
@@ -1045,7 +1072,7 @@ if __name__ == '__main__':
     #Hard code the output's frequency:
     output_fps = 25
 
-    print(f"Eventogrammer, version 6.6.0 (Lean Architecture). Material Changes: \n * Broken the 'Aggregation Bottleneck': High-res data (100 FPS) is now streamed directly to disk (CSV) during inference.\n * 50x RAM Optimization: Internal RAM structures (Eventogram/Spectrogram) are now max-pooled to 2 FPS.\n * Chunked Post-processing: Spectrogram is calculated in 3m segments to prevent OOM spikes on long files.")
+    print(f"Eventogrammer, version 6.6.2. Material Changes: \n * Broken the 'Aggregation Bottleneck': High-res data (100 FPS) is now streamed directly to disk (CSV) during inference.\n * 50x RAM Optimization: Internal RAM structures (Eventogram/Spectrogram) are now max-pooled to 2 FPS.\n * Chunked Post-processing: Spectrogram is calculated in 3m segments to prevent OOM spikes on long files. CSV reflects samples at lower frequence: size saving. left_frac restored. ")
     
     # --- ECHO INFO SECTION: ANDROID PLATFORM HACK ---
 
@@ -1069,9 +1096,11 @@ if __name__ == '__main__':
     print(f"Using torchaudio version: {torchaudio.__version__}")
     print(f"Using torchcodec version: {torchcodec.__version__}")
 
-    print("ANDROID PLATFORM REMINDER:")
-    print("It OOMs in Termux, so just do not try. See chat https://grok.com/c/560a2d80-dd45-4951-9d89-ea14f1a7f6d2?rid=c3dda9e6-63ac-42f4-9527-c56398ef07f8 for details why. If you see 'NotImplementedError: sys.platform = android' after an update:")
 
+    print("Tips: 'undefined symbol: torch_library_impl' or 'NotImplementedError':")
+    print("This is often a version mismatch between torch and torchaudio/torchcodec, simply run:")
+    print("pip install -U torch torchaudio torchcodec --extra-index-url https://download.pytorch.org/whl/cpu")
+    print(f"If you see 'NotImplementedError: sys.platform = android' after an update:")
     print(f"1. Edit: /data/data/com.termux/files/usr/lib/python{py_ver}/site-packages/torchcodec/_internally_replaced_utils.py")
     print("2. Change 'if sys.platform == \"linux\":' to 'if sys.platform == \"android\":' - it works.")
     
