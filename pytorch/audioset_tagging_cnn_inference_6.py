@@ -15,6 +15,11 @@
 # The model type and checkpoint are no longer mandatory: they default to the
 # "Cautious Listener" (Cnn14_DecisionLevelMax) and to the first checkpoint found
 # in the standard search path. `--help` lists everything.
+#
+# Symlinks are first-class: the script resolves its own path (so a repo-root
+# `audio_tag.py -> pytorch/audioset_tagging_cnn_inference_6.py` alias works),
+# recursive scans descend into linked folders, and an aliased input keeps its
+# own name for the artifacts (`alias.wav` -> `alias_<ckpt>_audioset_tagging_cnn/`).
 
 
 
@@ -73,9 +78,20 @@ import tempfile # Import tempfile for temporary file handling
 # Suppress torchaudio deprecation warnings
 warnings.filterwarnings("ignore", category=UserWarning, module="torchaudio")
 
+# Resolve THIS file through any symlink/alias before deriving anything from it.
+# `__file__` keeps the path of the *link*, so `dirname(__file__)/../utils` only
+# worked because the real script happens to live in pytorch/: run through a
+# repo-root convenience alias (`audio_tag.py -> pytorch/audioset_tagging_cnn_
+# inference_6.py`) it pointed one level above the repo and died with
+# `ModuleNotFoundError: No module named 'utilities'`. realpath() makes both
+# spellings identical, and every repo-relative anchor below (PROJECT_ROOT, the
+# AI guide, the dashboard script) is built from SCRIPT_DIR for the same reason.
+SCRIPT_FILE = os.path.realpath(__file__)
+SCRIPT_DIR = os.path.dirname(SCRIPT_FILE)
+
 # Add utils directory to sys.path
-sys.path.insert(1, os.path.join(os.path.dirname(__file__), '../utils'))
-from utilities import create_folder, get_filename
+sys.path.insert(1, os.path.join(SCRIPT_DIR, '..', 'utils'))
+from utilities import create_folder
 from models import *
 from pytorch_utils import move_data_to_device
 import config
@@ -273,7 +289,7 @@ atexit.register(cleanup_scratch)
 # ---------------------------------------------------------------------------
 # LOCATION ANCHORS — everything the script needs from its own repo.
 # ---------------------------------------------------------------------------
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PROJECT_ROOT = os.path.dirname(SCRIPT_DIR)
 DASHBOARD_SCRIPT = os.path.join(PROJECT_ROOT, 'scripts', 'Shapash_visualization',
                                 'launch_multi_target_dashboard.py')
 
@@ -402,11 +418,60 @@ def load_model_cached(args, device):
     return model
 
 
+def _scan_media(root, recursive, extensions):
+    """Yield media paths under `root`, following symlinks in both directions.
+
+    os.walk() does not descend into symlinked directories, so a batch tree
+    assembled out of links (`clips/ -> /mnt/drive/clips`) was silently
+    half-processed — the top folder scanned, everything below skipped. A
+    symlink *file* is accepted when either its own name or its target's name
+    carries a media extension, so `current -> rec001.wav` (an alias, no
+    extension) is picked up too.
+
+    Symlinked directories are de-duplicated by ``realpath`` so a link loop
+    cannot recurse forever.
+    """
+    visited = set()
+    stack = [root]
+    while stack:
+        directory = stack.pop()
+        real_dir = os.path.realpath(directory)
+        if real_dir in visited:
+            continue
+        visited.add(real_dir)
+        try:
+            names = sorted(os.listdir(directory))
+        except OSError as e:
+            print(f"\033[1;31mERROR: cannot read '{directory}': {e}\033[0m")
+            continue
+        for name in names:
+            candidate = os.path.join(directory, name)
+            if os.path.isdir(candidate):
+                # Follow it (that is the point); `visited` is the loop guard.
+                if recursive:
+                    stack.append(candidate)
+                continue
+            if not os.path.isfile(candidate):
+                continue
+            if os.path.splitext(name)[1].lower() in extensions:
+                yield candidate
+            elif os.path.islink(candidate) and \
+                    os.path.splitext(os.path.realpath(candidate))[1].lower() in extensions:
+                yield candidate
+
+
 def collect_inputs(paths, recursive=False, extensions=None):
     """Expand files and directories into a de-duplicated, ordered media list.
 
     Ordering is lexical and stable so a batch is reproducible and resumable: a
     crash halfway through leaves a deterministic "what is left" list.
+
+    A path the user typed is what the run works with, even when it is an alias:
+    deduplication compares ``realpath`` (so one file reached through two links
+    is processed once), but the *link's* path is returned. Artifacts therefore
+    land next to the alias the user pointed at — a folder of links stays a
+    self-contained batch folder — instead of being scattered next to whatever
+    the links point at, which may be a read-only or removable mount.
     """
     extensions = extensions or MEDIA_EXTENSIONS
     collected = []
@@ -416,25 +481,13 @@ def collect_inputs(paths, recursive=False, extensions=None):
         real = os.path.realpath(path)
         if real not in seen:
             seen.add(real)
-            collected.append(real)
+            collected.append(path)
 
     for raw in paths:
         path = os.path.abspath(os.path.expanduser(raw))
         if os.path.isdir(path):
-            if recursive:
-                walker = ((root, name) for root, _, files in os.walk(path) for name in files)
-            else:
-                try:
-                    walker = ((path, name) for name in os.listdir(path))
-                except OSError as e:
-                    print(f"\033[1;31mERROR: cannot read '{path}': {e}\033[0m")
-                    continue
-            hits = []
-            for root, name in walker:
-                candidate = os.path.join(root, name)
-                if os.path.isfile(candidate) and os.path.splitext(name)[1].lower() in extensions:
-                    hits.append(candidate)
-            for candidate in sorted(hits):
+            hits = sorted(_scan_media(path, recursive, extensions))
+            for candidate in hits:
                 add(candidate)
         elif os.path.isfile(path):
             add(path)
@@ -444,10 +497,21 @@ def collect_inputs(paths, recursive=False, extensions=None):
     return collected
 
 
+def media_stem(path):
+    """Filename without extension, taken from the path AS GIVEN.
+
+    ``utilities.get_filename`` resolves its argument through ``realpath`` first,
+    which is exactly wrong for an alias: `alias_tone.wav -> tone.wav` would name
+    the artifacts after the target, so the folder no longer matches what the
+    user typed and two aliases of one file become indistinguishable.
+    """
+    return os.path.splitext(os.path.basename(path))[0]
+
+
 def output_dir_for(source_media, checkpoint_path):
     """The one place that decides where a run's artifacts live."""
     return os.path.join(os.path.dirname(source_media),
-                        f'{get_filename(source_media)}_{os.path.basename(checkpoint_path)}'
+                        f'{media_stem(source_media)}_{os.path.basename(checkpoint_path)}'
                         f'_audioset_tagging_cnn')
 
 
@@ -817,7 +881,7 @@ def sound_event_detection(args):
     labels = config.labels
 
     audio_dir = os.path.dirname(source_media)
-    base_name = get_filename(source_media)
+    base_name = media_stem(source_media)
     output_dir = output_dir_for(source_media, checkpoint_path)
     create_folder(output_dir)
 
@@ -1127,8 +1191,7 @@ def sound_event_detection(args):
 
         # --- RE-POSITIONED: AI Guide Copy (Post-Inference) ---
         try:
-            script_dir = os.path.dirname(os.path.abspath(__file__))
-            guide_src_path = os.path.normpath(os.path.join(script_dir, '..', 'docs', 'auditory_cognition_guide_template.md'))
+            guide_src_path = os.path.normpath(os.path.join(SCRIPT_DIR, '..', 'docs', 'auditory_cognition_guide_template.md'))
             guide_dest_path = os.path.join(output_dir, 'auditory_cognition_guide_template.md')
             
             if os.path.exists(guide_src_path):
@@ -1210,9 +1273,18 @@ def sound_event_detection(args):
 
     # Pass all classes to allow forensic search, not just top 50
     times = [round(i / effective_ui_fps, 2) for i in range(frames_num)]
-    traces_data = []
-    for idx in range(len(labels)):
-        traces_data.append({"name": labels[idx], "y": np.round(framewise_output[:frames_num, idx], 4).tolist()})
+    # LEGEND ORDER IS ALPHABETICAL, NOT ONTOLOGY ORDER. With 527 classes the legend
+    # is a wall of links; in AudioSet index order the first entries are all
+    # speech-related and the rest follow a taxonomy nobody knows by heart, so the
+    # only way to find "Vacuum cleaner" was to read the whole wall. Sorted by name,
+    # a human scans one column and toggles. Casefold() puts "air conditioning"
+    # under A, not after "Zipper". Sorting here rather than in JS also keeps the
+    # generated HTML byte-stable across reruns (clean diffs, same colours).
+    legend_order = sorted(range(len(labels)),
+                          key=lambda i: (labels[i].casefold(), labels[i]))
+    traces_data = [{"name": labels[idx],
+                    "y": np.round(framewise_output[:frames_num, idx], 4).tolist()}
+                   for idx in legend_order]
 
     # Build tick labels
     max_time = max(times) if times else 0
@@ -1883,9 +1955,14 @@ def build_parser():
 def print_banner(input_hint):
     py_ver = f"{sys.version_info.major}.{sys.version_info.minor}"
 
-    print(f"Eventogrammer, version 6.15.0")
+    print(f"Eventogrammer, version 6.16.0")
     print(f"Adaptation of: https://github.com/qiuqiangkong/audioset_tagging_cnn")
     print(f"Recent Material Changes:")
+    print(f"* Symlinks and aliases work: `python audio_tag.py` (a repo-root alias) no longer")
+    print(f"  dies on imports; recursive scans follow linked folders; artifacts land next to")
+    print(f"  the alias you typed.")
+    print(f"* Dashboard legend is alphabetical, not AudioSet index order — 527 classes are")
+    print(f"  now actually findable.")
     print(f"* audio_me.sh is gone. This script is the entry point: no `cd`, no wrapper,")
     print(f"  no hard-coded $HOME path. Defaults for model type, checkpoint and device.")
     print(f"* Folders are first-class: -d DIR [--recursive]. The model is loaded once and")

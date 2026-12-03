@@ -10,7 +10,7 @@ clip_samples = sample_rate * 10     # Audio clips are 10-second
 # happened to start in the project root, which is why the old audio_me.sh
 # wrapper had to `cd` there first. Now `import config` works from any
 # directory, which is what makes the script portable (and batch-safe).
-_METADATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'metadata')
+_METADATA_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'metadata')
 
 # Load label
 with open(os.path.join(_METADATA_DIR, 'class_labels_indices.csv'), 'r') as f:
