@@ -37,7 +37,7 @@ The script operates in a single mode: `sound_event_detection`. The process is as
 2. **Audio Loading & Resampling:** It uses `torchcodec` (falling back to `torchaudio`) to decode the audio, converts it to mono, and resamples it to the model's required sample rate (e.g., 32000 Hz).
 3. **Chunked Processing:** To handle long audio files without running out of memory, the script processes the audio in 3-minute chunks. It iterates through the waveform, feeding each chunk to the model.
 4. **Inference:** For each chunk, the model outputs a `framewise_output` tensor, which is a matrix of `(time_steps, classes_num)` containing the probability of each of the 527 sound classes for each frame.
-5. **Max-Pooling to the Master Grid:** Each chunk's raw frames are max-pooled down to the single `--ui_fps` grid (peak-preserving, so short transients survive) and written simultaneously to the HDF5 master and to the in-RAM buffer, so the two cannot diverge.
+5. **Max-Pooling to the Master Grid:** Each chunk's raw frames are max-pooled down to the single `--ui_fps` grid (peak-preserving, so short transients survive) and written simultaneously to the HDF5 master and to the in-RAM buffer, so the two cannot diverge. The grid is **the model's decision clock** (default 3.125 Hz = 32 hops per row), not the hop clock: pooling a multiple of `interpolate_ratio` keeps whole decisions per row instead of straddling 1.6 of them, which is what 5 Hz did before v6.17.
 
 ### Step 3: Visualization and Data Export
 
@@ -238,6 +238,21 @@ Measured 2026-11-21 on the 4-thread i5-5200U host (56-minute video, no video fla
 - **Full run:** 7:23 wall clock (~7.6x real-time), 139% CPU, 2.2 GB peak RSS, 0 swaps.
 - **Dashboard-only rerun** (HDF5 present, one artifact deleted): ~18 s, with the model and the audio transcode both skipped.
 
+Measured 2026-12-07 on the same host, **v6.17.0** (3.125 Hz master grid), a whole folder in one process — 4 files, 12 h 32 m of audio, every artifact except video:
+
+| File | Duration | Native SR | Wall | Speed | CPU |
+|---|---|---|---|---|---|
+| `2026-07-14 08.49.26.mp3` | 10:45:11 | 16 kHz | 3,227.5 s | **12.0x** | 5,770 s |
+| `20260802T114225.mp3` | 2:07 | 16 kHz | 16.0 s | 7.9x | 20 s |
+| `Wiesław_Kasprzyk_2024-01-07…mp3` | 1:21:48 | 11.025 kHz | 379.7 s | 12.9x | 707 s |
+| `wieslaw 2 Panienka.mp3` | 22:38 | 48 kHz | 128.0 s | 10.6x | 215 s |
+| **Batch** | **12:32** | — | **1:02:39** | **12.0x** | 178 % CPU |
+
+- **Peak RSS 5,499 MB** (`time -v`: 5,630,872 KB), `Swaps: 0`, exit 0. 215 chunks for the 10 h 45 m file, 15 s each.
+- **It was a near miss, not a comfortable pass.** `earlyoom` fires at 10 % of RAM (785 MB); the lowest `MemAvailable` during the run was **977 MB** — about 190 MB of margin. The earlier failures on the same file died at 3,705 MB RSS because the desktop was holding ~2.6 GB more. **Peak RSS is therefore not a constant of the pipeline, it is a budget**: the same job that is killed at 3.7 GB on a busy desktop completes at 5.5 GB on an empty one.
+- **The peak stage moved.** At 5 Hz the wall was the Static Eventogram (`stft_viz` + `np.log` copy + Agg raster ≈ 1.2 GB of arrays). At 3.125 Hz the PNG fits comfortably and the peak is the **Plotly dashboard**: 63.8 M floats in Python lists (≈2.0 GB) + `json.dumps` string (0.66 GB) + the f-string copy (0.66 GB) + ~2 GB baseline ≈ 5.4 GB.
+- **The per-file report lines are process-wide, not per-file.** `ru_maxrss` is a high-water mark that never falls, so all four files print `peak RSS 5499 MB` (including the 2-minute one), and `swapped out 515 → 160 → 147 → 139 MB` is `VmSwap` *at report time* as pages are swapped back in. Only the batch total is trustworthy. Fix planned.
+
 
 
 More results, further to: `time python test_specs.py` tests: 
@@ -320,7 +335,7 @@ The "Unified Acoustic Brain" (`launch_multi_target_dashboard.py`) is designed fo
 
 ## 12. Strategic Roadmap: Aesthetic Decoupling (Plan)
 
-While the **Surgical Load** refactor (v6.8.12) solved the audio loading bottleneck, a secondary **Aggregation Creep** still exists in the visualization pipeline. For ultra-long archives (100h+), storing the 5Hz summary data in RAM becomes a new O(n) bottleneck.
+While the **Surgical Load** refactor (v6.8.12) solved the audio loading bottleneck, a secondary **Aggregation Creep** still exists in the visualization pipeline. For ultra-long archives (100h+), storing the summary data in RAM becomes a new O(n) bottleneck.
 
 ### 1. The Concept: "Canvas-Bound Resolution"
 
@@ -328,14 +343,28 @@ The current script "over-samples the canvas"—feeding 180,000 data points into 
 
 ### 2. Proposed Solution: The Visual Cap
 
-- **Decoupled Streams:** Distinguish between the **Forensic Stream** (100Hz data written directly to disk) and the **Visual Stream** (summarized data for the Eventogram and Dashboard).
-- **Fixed-Width Aggregation:** Cap the horizontal resolution of in-RAM arrays (`stft` and `framewise_output`) to a constant value (e.g., 2,500 columns). 
-- **Running Max-Pool:** As the inference loop processes 3-minute chunks, it will perform a running max-pool to collapse hundreds of data points into a single "Visual Representative." This ensures that a 10ms click is still visually rendered as a dot even in a 10-hour overview.
+- **Decoupled Streams:** Distinguish between the **Forensic Stream** (full master grid written directly to disk) and the **Visual Stream** (summarized data for the Eventogram and Dashboard).
+- **Fixed-Width Aggregation:** Cap the horizontal resolution of the in-RAM visual arrays (`stft` and `framewise_output`) to a constant value (≈8,000 columns for the dashboard; the PNG needs ~1,300).
+- **Running Max-Pool:** Collapse columns with a peak-preserving max-pool, so a 10 ms click is still drawn as a dot in a 10-hour overview.
 
-### 3. Expected Impact
+### 3. Measured status after v6.17.0 (2026-12-07, 10 h 45 m file)
 
-- **RAM Scaling:** Transition from **O(n)** (linear growth) to **O(1)** (constant footprint).
-- **Stability:** Analyzing a 10,000-hour file will consume the same amount of RAM as a 10-minute file.
+The 3.125 Hz grid fixed the *PNG's* memory problem by shrinking it 37.5 %; it did **not** fix the dashboard's, because the dashboard is O(rows × 527) in Python objects, not in pixels:
+
+| Artifact at 121,083 columns | Size | Verdict |
+|---|---|---|
+| `full_event_log.h5` | 505 MB | fine (was 674 MB at 5 Hz) |
+| `interactive_dashboard.html` | **656 MB** | **unusable in a browser** — 1.3x the HDF5 |
+| `detailed_events_…json` | 1.96 MB | fine (RLE works) |
+| `summary_events.csv` | 48 KB | fine |
+| `eventogram.png` | 411 KB | fine |
+
+The 656 MB is 656 million characters of JSON: 527 traces × 121,083 points, i.e. ~15x more points than a ~1,200 px canvas can show. At the 8,000-column cap the same dashboard is ~4.2 M points ≈ **42 MB** (15x smaller), hover and click-to-seek intact at ~4.8 s granularity on this file, while the HDF5 keeps all 121,083 rows for forensics. This is now the single highest-value fix in the pipeline — not for RAM alone, but because a 656 MB HTML cannot be opened by the human it was made for.
+
+### 4. Expected Impact
+
+- **RAM Scaling:** Transition from **O(n)** (linear growth) to **O(1)** (constant footprint) for the visual consumers.
+- **Stability:** Analyzing a 10,000-hour file will consume the same amount of RAM as a 10-minute file, and produce a dashboard of the same size.
 - **Infinite Analysis:** Enables "Forever Recorders" to be analyzed in a single pass on 8GB machines without ever triggering a Swap-storm.
 
 ## 13. Operational Insights & Cross-Tool Integration (2026 Update)
@@ -408,7 +437,7 @@ The primary model, `Cnn14_DecisionLevelMax`, is a 100 Hz "Container" built on a 
 
 ### 2. Deceptive High Resolution (The "Staircase" Effect)
 The model uses `nearest` neighbor interpolation to stretch its 3.125 Hz thoughts into a 100 Hz timeline.
-*   **The GIGO:** When running at `--ui_fps 100`, the script records 100 frames per second, but **24 out of every 25 frames are identical copies** of the first one.
+*   **The GIGO:** When running at `--ui_fps 100`, the script records 100 frames per second, but **31 out of every 32 frames are identical copies** of the first one.
 *   **Visual Impact:** This creates "Minecraft-style" flat plateaus in Plotly and MP4 visualizations.
 *   **Resource Waste:** Setting FPS to 100 increases file sizes (HDF5, HTML) by 5-10x and rendering time by 10x, but provides **zero new forensic information**.
 
@@ -419,7 +448,25 @@ Future AI agents are strictly forbidden from attempting to "optimize" Plotly or 
 If forensic-grade temporal precision is required, the current `framewise_output` method must be abandoned in favor of:
 *   **Sliding Window SED:** Manually moving a 50ms window across the audio and running a **Global Tagging** model (`Cnn14`) on every step. This is computationally expensive but is the only way to recover sub-100ms "Acoustic DNA."
 
-**Current Recommendation:** Use `--ui_fps 5` for 99% of use cases. It is the only "Honest" setting for this architecture.
+**Current Recommendation:** `--ui_fps` defaults to **3.125 Hz**, which the code now derives from the model's own `interpolate_ratio` (32 hops per decision) rather than hard-coding a number. That is exactly one master row per fresh decision, so nothing is duplicated and nothing straddles. Every requested `--ui_fps` is snapped **down** to a whole multiple of the decision rate (5 → 3.125, 1 → 1.0417); asking for more than 3.125 cannot add information, it only duplicates rows. Measured on a 10 h 45 m file: 193,774 rows at 5 Hz vs 121,108 at 3.125 Hz (62.5 %), and only 0.99 % of the 5 Hz rows were bit-identical to their predecessor — the 97 % duplication exists at the model's 100 Hz output, not in the stored grid.
+
+### 5. What the stored grid actually is now (measured 2026-12-07, v6.17.0)
+
+The 10 h 45 m file re-ran at 3.125 Hz and the resulting `full_event_log.h5` was probed row by row:
+
+```
+framewise_output (121083, 527)   effective_ui_fps 3.125
+timestamps step median 0.3203 s
+bit-identical to previous row: 0.18 %
+distinct rows               : 120,867  (99.82 %)
+```
+
+Two conclusions:
+
+*   **Every stored row is a genuine, fresh decision.** The 0.18 % repeats are coincidental saturation, not interpolation copies — max-pooling a 32-row block of identical values returns that value unchanged, so no blend is introduced. The grid is now literally the model's thought sequence, 0.3203 s apart.
+*   **The "store only the 3 % that differ" idea is closed.** It was the right instinct aimed one axis too early: the duplicates never reached the file (they die inside the chunk, where 100 Hz is reduced to 5 Hz / 3.125 Hz before writing). Once aligned to whole decisions there is nothing left to strip — 99.82 % of rows are unique. Further compression must come from *pixels* (see §12), not from deduplication.
+
+Consequence for consumers: the stored grid grew *more* honest, not *more* sparse. The dashboard's problem is that it draws all 121,083 honest rows into a 1,200 px canvas, which is why its HTML is 656 MB.
 
 ## Branching & Experimental Strategy
 
@@ -454,3 +501,25 @@ Tips & Environment Hacks:
 - **`audio_tag.py` (the repo-root symlink to this script) now runs.** See *Symlinks and aliases (v6.16.0)* above. The `ModuleNotFoundError: No module named 'utilities'` in the report was the whole story: `os.path.dirname(__file__)` is the *link's* directory, and `../utils` from the repo root is one level above the repo. Verified from the repo root, from `/tmp` via the alias, and on a 6-second clip: `python3 audio_tag.py --help` and a full run both work.
 - **Dashboard legend sorted alphabetically** (`casefold()`, so "air conditioning" files under A, with a stable tiebreak on the raw label). 527 traces in AudioSet index order made the legend a taxonomy wall; the screenshot that prompted this shows six columns of links with no findable order. Colour assignment follows the sorted order, so a class keeps one colour within a dashboard, and the Python-side sort keeps reruns byte-identical.
 - **Tested:** flat scan of a folder holding a file alias, an extension-less alias (`current -> rec001.wav`) and a linked directory; `--recursive` through a linked directory with a deliberate link loop (`media/loop -> ../batch`), which the visited-set stops; dedup of one target reached by three spellings; artefacts written as `alias_tone_<ckpt>_audioset_tagging_cnn/` next to the alias; and an immediate rerun taking the `✅ Skipping …` path in 0.3 s.
+
+### December 2026 — v6.17.0: the master grid is the model's decision clock
+
+- **The change, in three lines.** `--ui_fps` became a `float` defaulting to **3.125**, and the pooling factor is snapped to a whole multiple of the model's own `interpolate_ratio` (read off the model object, 32 for `Cnn14_DecisionLevelMax`):
+
+  ```python
+  ratio = max(1, int(getattr(model, 'interpolate_ratio', 1)))
+  ui_downsample = max(1, round(inference_fps / ui_fps / ratio)) * ratio
+  effective_ui_fps = inference_fps / ui_downsample
+  ```
+
+  Net effect on the file: **13 insertions, 14 deletions** — one line shorter, as requested. `getattr(None, …, 1)` covers the skip-inference path, where no model is loaded and the rate is later restored from the HDF5 attribute.
+- **Why it was wrong before.** The old code derived the factor from the hop rate only (`100 / 5 = 20`), which is 1.6 model decisions per row. 20 does not divide 32, so every 5 Hz column was a max across a decision boundary: the *values* were real but their *timestamps* carried 200 ms of fake precision against a 320 ms model clock.
+- **Verified on a 12 s slice:** 38 rows for 12.16 s at 3.125 Hz, `stft_viz (513, 38)` and `framewise_output (38, 527)` 1:1 aligned, all five artifacts written, peak RSS 1,247 MB. Then the full 4-file batch — see §11 for the timings and the memory story, and §15.5 for what the stored grid now contains.
+- **Result on the 10 h 45 m file:** 121,083 rows instead of 193,774 (−37.5 %), HDF5 674 MB → 505 MB, 53.8 min wall (12.0x realtime), and **no OOM** — but at 5,499 MB peak and only ~190 MB of margin against `earlyoom`. It was a near miss, not a fix: the dashboard, not the PNG, is now the peak.
+- **Surprises worth remembering (all recorded, none fixed yet):**
+  - The dashboard HTML is **656 MB** — 1.3x the HDF5 — because 527 traces × 121,083 points is ~15x more than a browser canvas can use. §12 now carries the measured case for the 8,000-column visual cap (~42 MB).
+  - `peak RSS` and `swapped out` in the per-file report are process-wide high-water marks, so a 2-minute file prints the same 5,499 MB as the 10-hour one. Only the batch total is trustworthy.
+  - `Final analysis duration: 38746.56s` vs the file's 38,711.84 s: the last padded 3-minute chunk adds ~110 phantom rows (≈35 s, 0.09 %), and `timestamps` ends 0.8 s past the audio.
+  - Two files logged `[mp3float] Header missing / Error while decoding stream` during the Sanitary Gate and still completed: ffmpeg recovered, exit status 0, and the CBR transcode was valid. Non-fatal, but worth knowing it appears in a healthy run.
+- **Content sanity check** (not a bug, just what a quiet 10 h recording looks like): only **3.2 %** of rows have any class above 0.5 and 33.8 % above 0.05. `Speech` peaks at 0.859 and holds >0.5 for 3.1 % of rows (≈20 min); `Thunder`/`Rain` reach 0.78–0.82 but for ~0.1 % of rows — the §5 "wind / cable friction / handling noise" signature, not weather. 625 CSV events ≈ one per 62 s.
+- **Pending (tomorrow's work, in value order):** (1) visual cap for the dashboard; (2) per-file RSS/swap reporting; (3) trim the padded tail.

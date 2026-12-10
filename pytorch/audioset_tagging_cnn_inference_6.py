@@ -850,7 +850,7 @@ def sound_event_detection(args):
     """
     stage('setup')
     video_fps = args.video_fps
-    ui_fps = args.ui_fps  # Fixed constant for internal resolution
+    ui_fps = args.ui_fps  # Requested master-grid rate; snapped to whole decisions below
     adaptive_lookahead = args.adaptive_lookahead
     
     sample_rate = args.sample_rate
@@ -1032,15 +1032,15 @@ def sound_event_detection(args):
     chunk_duration = 180  # 3 minutes
     native_chunk_samples = int(chunk_duration * native_sr)
 
-    # One resolution for the whole pipeline: the max-pooled UI/analysis grid.
-    # Derive the *actual* rate from the integer pooling factor, so a --ui_fps that
-    # does not divide inference_fps (e.g. 3 Hz) cannot silently drift: 100/3 -> 33
-    # frames = 3.0303 Hz, and every timestamp/x-axis/attr uses that same number.
-    ui_downsample = max(1, round(inference_fps / ui_fps))
+    # The real clock is the model's DECISION rate, not the hop rate: 2**5 time
+    # pools give one fresh decision per `interpolate_ratio` frames, the rest of
+    # the 100 Hz output being nearest-neighbour copies. Snap to whole decisions.
+    ratio = max(1, int(getattr(model, 'interpolate_ratio', 1)))
+    ui_downsample = max(1, round(inference_fps / ui_fps / ratio)) * ratio
     effective_ui_fps = inference_fps / ui_downsample
     if abs(effective_ui_fps - ui_fps) > 1e-9:
-        print(f"\033[1;33mNote: --ui_fps {ui_fps} Hz pools {ui_downsample} model frames "
-              f"({inference_fps} Hz) -> effective {effective_ui_fps:.4f} Hz.\033[0m")
+        print(f"\033[1;33mNote: --ui_fps {ui_fps} Hz -> {ui_downsample} frames/row "
+              f"({effective_ui_fps:.4f} Hz = whole decisions).\033[0m")
 
     # Pre-allocate fixed-size buffers for O(number of rows) memory management.
     # One extra chunk of headroom absorbs last-chunk padding from the model, so the
@@ -1938,12 +1938,11 @@ def build_parser():
                         help='Duration of sliding window for the dynamic eventogram (in seconds)')
     parser.add_argument('--use_adaptive_window', action='store_true', default=False,
                         help='Use adaptive window size based on the event boundaries')
-    parser.add_argument('--ui_fps', type=int, default=5,
+    parser.add_argument('--ui_fps', type=float, default=3.125,
                         help='Data frames per second (Hz) for the single master grid used by the '
-                             'HDF5, the dashboard, the PNG and the CSV/JSON. '
-                             'Note: Values > 5 are DECEPTIVE/GIGO as the model (Cnn14_DecisionLevelMax) '
-                             'only "thinks" at ~3.125 Hz native resolution due to internal pooling layers; '
-                             'high values only inflate the artifacts with redundant data.')
+                             'HDF5, dashboard, PNG and CSV/JSON. Defaults to the model\'s real '
+                             'decision rate; requests snap to whole decisions (5 -> 3.125, '
+                             '2 -> 1.5625, 1 -> 1.0417), so higher values only duplicate rows.')
     parser.add_argument('--video_fps', type=int, default=30,
                         help='FPS for the final rendered video output')
     parser.add_argument('--adaptive_lookahead', type=float, default=30.0,
@@ -1955,7 +1954,7 @@ def build_parser():
 def print_banner(input_hint):
     py_ver = f"{sys.version_info.major}.{sys.version_info.minor}"
 
-    print(f"Eventogrammer, version 6.16.0")
+    print(f"Eventogrammer, version 6.17.0")
     print(f"Adaptation of: https://github.com/qiuqiangkong/audioset_tagging_cnn")
     print(f"Recent Material Changes:")
     print(f"* Symlinks and aliases work: `python audio_tag.py` (a repo-root alias) no longer")
