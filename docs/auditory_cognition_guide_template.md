@@ -31,11 +31,49 @@ The `.h5` is the complete forensic record: `framewise_output`, `labels`, `timest
 sound_class, start_time_seconds, end_time_seconds, duration_seconds, peak_probability, average_probability
 ```
 
+**Recipe (no code):**
+
+1. Read the CSV.
+2. Keep every row with `peak_probability >= 0.30`.
+3. Format each as `mm:ss–mm:ss  <sound_class>  peak=0.xx`.
+4. Sort by `start_time_seconds`.
+
+`0.30` is the working "confident" line for `Cnn14_DecisionLevelMax`. Call the result a *0.30 summary* — do not present it as "the events".
+
+Then add one or two lines of interpretation (phases, likely on-screen cause), and state the **baseline texture** first: the class with the longest `duration_seconds` rows spread across the file is the bed (e.g. "Speech" spanning minutes ⇒ talk-heavy, everything else is background). A row's `average_probability` near its peak = a sustained sound; far below = a spike.
+
 ---
 
 ## Forensic mode — read the whole CSV, clustered (minimal coding is fine)
 
 The CSV is **unfiltered**: every class whose peak reaches 0.02. Row count is a property of the audio, not of the threshold: dense scenes produce hundreds of rows, a quiet talk recording far fewer. Count your own rows before reasoning about proportions — a ≥0.30 summary is typically a small minority, but the fraction is not a constant. The rows you drop are not filler — rare and low-signal events live there, and the *supporting* members of a sound family are almost always below 0.30 (e.g. "Explosion" faint, and the "Boom / Burst / Gunshot" that co-fire with it fainter still).
+
+A plain read fails at this length: hundreds of rows is too long to eyeball, and the file is sorted by start time, so one physical event is scattered across several near-identical rows. **Cluster by time instead** — stdlib only:
+
+```python
+import csv, collections
+rows = list(csv.DictReader(open('summary_events.csv')))
+BUCKET = 10                                  # seconds
+scenes = collections.defaultdict(list)
+for r in rows:
+    t = int(float(r['start_time_seconds']) // BUCKET) * BUCKET
+    scenes[t].append((float(r['peak_probability']), r['sound_class']))
+for t in sorted(scenes):
+    ev = sorted(scenes[t], reverse=True)
+    if len(ev) >= 3:                         # 3+ classes in one window ⇒ a scene
+        print(f"{t//60:02d}:{t%60:02d}  " + ", ".join(f"{c} {p:.2f}" for p, c in ev[:8]))
+```
+
+Read the output as **scenes**, not rows: sibling classes firing in the same window describe *one* physical event, and its nature is in the *mix*.
+
+- `Explosion + Boom + Burst + Gunshot + Artillery fire` → one loud broadband bang.
+- `Wild animals + Roaring cats + Chirp, tweet + Bird` → an outdoor wildlife stretch.
+- `Electronic music + Trance + Techno + Dubstep` → the radio's genre.
+
+Two cautions:
+
+- **Do not split this CSV with `awk -F,` or `cut -d,`.** Many class names contain commas (`"Chicken, rooster"`, `"Outside, urban or manmade"`), so those fields are quoted and column tools misread the file. Use the `csv` module.
+- A 3+ class cluster is *not* proof of 3+ sounds. Low-peak families are frequently one loud transient spraying near-synonyms.
 
 
 
@@ -78,7 +116,7 @@ Each step costs more than the last — stop at the first one that answers the qu
      detailed_events_delta_ai_attention_friendly.json                        # every phone event
    ```
    
-   `delta_trace` is the attack/decay shape, run-length encoded: `{"skip": N}` = N frames of near-zero change. A big first positive value = a sharp attack; many small values = a sustained sound. That shape is what distinguishes a real event from a metaphor (§8).
+   `delta_trace` is the attack/decay shape, run-length encoded: `{"skip": N}` = N frames of near-zero change. A big first positive value = a sharp attack; many small values = a sustained sound. That shape is what distinguishes a real event from a metaphor (see *Model quirks*).
 
 2. **Below 0.05, or a class in neither the CSV nor the JSON?** Go to the raw matrix — `full_event_log.h5`, `framewise_output` `(frames × 527)`, no floor at all:
    
