@@ -1,10 +1,11 @@
 # AI Analysis Guide — audioset_tagging_cnn output folder
 
-**Version:** 3.1.0
+**Version:** 3.2.0
 **Audience:** an AI assistant handed one output folder, usually with **no server running**.
 **Job:** answer *"what happened in this media, and when?"* from `summary_events.csv`. **No server is required**, and no code for a quick pass — but a few lines of stdlib Python are worth it when the CSV is long.
+**Scope:** copied verbatim into every output folder. It must describe any media, so every figure below is an illustrative example, not a measurement of your folder. Quantities that vary per run are given as rules — derive them from the CSV yourself.
 
-> v2 was built around a live Shapash dashboard that is normally not started. v3.1 puts the static CSV first, separates a **summary** read from a **forensic** read, and keeps Shapash as a short appendix.
+> v2 was built around a live Shapash dashboard that is normally not started. v3.1 puts the static CSV first, separates a **summary** read from a **forensic** read, and keeps Shapash as a short appendix. v3.2 marks every figure as illustrative and replaces per-run quantities with rules.
 
 ---
 
@@ -28,7 +29,7 @@ The `.h5` is the complete forensic record: `framewise_output`, `labels`, `timest
 
 | Mode | Question | Rows used |
 | --- | --- | --- |
-| **Summary** (§3) | "Give me the headline events." | top ~8% (peak ≥ 0.30) |
+| **Summary** (§3) | "Give me the headline events." | a small minority (peak ≥ 0.30) |
 | **Forensic** (§4) | "What is actually in this audio?" | **all** rows, clustered |
 
 The audio is often the material itself (a game, a field recording, a scene to describe). Then forensic mode is the correct one, and summary mode is only its abstract.
@@ -65,9 +66,9 @@ Then add one or two lines of interpretation (phases, likely on-screen cause), an
 
 ## 4. Forensic mode — read the whole CSV, clustered (minimal coding is fine)
 
-The CSV is **unfiltered**: every class whose peak reaches 0.02. A 55-minute clip gave **607 rows across 226 classes**, and a ≥0.30 summary keeps only ~8% of them. The rows you drop are not filler — rare and low-signal events live there, and the *supporting* members of a sound family are almost always below 0.30 (e.g. "Explosion" faint, and the "Boom / Burst / Gunshot" that co-fire with it fainter still).
+The CSV is **unfiltered**: every class whose peak reaches 0.02. Row count is a property of the audio, not of the threshold: dense scenes produce hundreds of rows, a quiet talk recording far fewer. Count your own rows before reasoning about proportions — a ≥0.30 summary is typically a small minority, but the fraction is not a constant. The rows you drop are not filler — rare and low-signal events live there, and the *supporting* members of a sound family are almost always below 0.30 (e.g. "Explosion" faint, and the "Boom / Burst / Gunshot" that co-fire with it fainter still).
 
-A plain read fails at this length: 600+ rows is too long to eyeball, and the file is sorted by start time, so one physical event is scattered across several near-identical rows. **Cluster by time instead** — stdlib only:
+A plain read fails at this length: hundreds of rows is too long to eyeball, and the file is sorted by start time, so one physical event is scattered across several near-identical rows. **Cluster by time instead** — stdlib only:
 
 ```python
 import csv, collections
@@ -101,9 +102,9 @@ Two cautions:
 
 1. **The CSV's inclusion floor is a peak of 0.02.** Anything below never appears, even if it truly occurred. The CSV maps *prominent* sounds, not a full census.
 2. **Blocks** are cut at onset/offset `0.01` with a **0.5 s minimum duration**, and are labelled by the block's *peak*. A steady 20-minute drone is a single row.
-3. **Only the top 3 blocks per class are exported.** A class showing 3 rows may have had 30. **Never read a row count as an occurrence count, and never compare classes by row count.** Rank by `peak_probability`.
+3. **Only the top 3 blocks per class are exported.** A class showing 3 rows may have had 30. **Never read a row count as an occurrence count, and never compare classes by row count.** Rank by `peak_probability`. A class with three rows is not a class that occurred three times, and a stretch of time with no row for a class is not a stretch where that class was silent.
 4. **Times are absolute** seconds from the start of the media (leading silence included).
-5. **The delta JSON has the opposite trade-off.** It carries **every** block of a class above 0.05 (no 3-cap — here `Speech` has 164 events, `Music` 195, against 3 each in the CSV) but over **fewer** classes (144 vs 226) and without `average_probability`. So: *CSV = wide but shallow, JSON = deep but narrow.*
+5. **The delta JSON has the opposite trade-off.** It carries **every** block of a class above 0.05 (no 3-cap — an order of magnitude or two more events per class than the CSV's three, but spread over noticeably fewer classes) and without `average_probability`. So: *CSV = wide but shallow, JSON = deep but narrow.*
 
 ---
 
@@ -124,7 +125,7 @@ A peak is model *confidence*, not loudness: a quiet clean event can outrank a lo
 
 Each step costs more than the last — stop at the first one that answers the question.
 
-1. **A class missing from the CSV?** Check `detailed_events_delta_ai_attention_friendly.json` first: it covers a class down to a 0.05 peak and lists *every* occurrence without the 3-cap. It is ~750 KB, so **query it per class with `jq`, never dump it whole**:
+1. **A class missing from the CSV?** Check `detailed_events_delta_ai_attention_friendly.json` first: it covers a class down to a 0.05 peak and lists *every* occurrence without the 3-cap. It grows with run length — hundreds of KB for a short clip, a few MB for hours — so **query it per class with `jq`, never dump it whole**:
 
    ```bash
    jq -r 'to_entries[] | "\(.value[0].peak_prob)\t\(.key)"' \
@@ -184,4 +185,4 @@ Server numbers are Shapley *contributions* (roughly 10% of the CSV's probabiliti
 
 ## 10. Provenance
 
-Generated by `pytorch/audioset_tagging_cnn_inference_6.py` (the inference stage copies this file into every output folder). Edit the repo copy at `docs/auditory_cognition_guide_template.md`; the folder copy is overwritten on each run. Use `--ui_fps 5` — the model only computes a fresh value every 320 ms, so higher FPS adds file size, not information.
+Generated by `pytorch/audioset_tagging_cnn_inference_6.py` (the inference stage copies this file into every output folder). Edit the repo copy at `docs/auditory_cognition_guide_template.md`; the folder copy is overwritten on each run. The master grid is deliberately coarser than the hop rate: the model forms fresh decisions only a few times per second, so a higher `--ui_fps` duplicates rows rather than adding information. Leave it at the default; if the exact rate matters, read `effective_ui_fps` from the run rather than assuming it.
