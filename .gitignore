@@ -1,6 +1,13 @@
 *
 !*/
 !*.*
+# Binary blobs that must never be committed: model weights are fetched by
+# scripts/fetch_essentia_models.sh, firmware dumps and device images have no
+# business in a source repository. (Later rules win over the !*.* above.)
+*.pb
+*.onnx
+*.tflite
+*.bin
 *.hdf5
 *.pyc
 *.wav
