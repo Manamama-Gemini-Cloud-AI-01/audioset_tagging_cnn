@@ -19,7 +19,7 @@
 # Symlinks are first-class: the script resolves its own path (so a repo-root
 # `audio_tag.py -> pytorch/audioset_tagging_cnn_inference_6.py` alias works),
 # recursive scans descend into linked folders, and an aliased input keeps its
-# own name for the artifacts (`alias.wav` -> `alias_<ckpt>_audioset_tagging_cnn/`).
+# own name for the artifacts (`alias.wav` -> `alias.wav_<ckpt>_audioset_tagging_cnn/`).
 
 
 
@@ -514,6 +514,8 @@ def collect_inputs(paths, recursive=False, extensions=None):
 def media_stem(path):
     """Filename without extension, taken from the path AS GIVEN.
 
+    Used for human-facing labels (dashboard title, video basenames, scratch
+    names), NOT for the artifact folder: see output_dir_for().
     ``utilities.get_filename`` resolves its argument through ``realpath`` first,
     which is exactly wrong for an alias: `alias_tone.wav -> tone.wav` would name
     the artifacts after the target, so the folder no longer matches what the
@@ -523,9 +525,14 @@ def media_stem(path):
 
 
 def output_dir_for(source_media, checkpoint_path):
-    """The one place that decides where a run's artifacts live."""
+    """The one place that decides where a run's artifacts live.
+
+    The folder keeps the source's extension (`clip.wav_<ckpt>_audioset_tagging_cnn`)
+    so two containers with the same stem (`clip.wav` and `clip.mp3`) do not share
+    one folder and silently overwrite or skip each other in a batch.
+    """
     return os.path.join(os.path.dirname(source_media),
-                        f'{media_stem(source_media)}_{os.path.basename(checkpoint_path)}'
+                        f'{os.path.basename(source_media)}_{os.path.basename(checkpoint_path)}'
                         f'_audioset_tagging_cnn')
 
 
@@ -1967,7 +1974,7 @@ def build_parser():
 
 def print_banner(input_hint):
 
-    print(f"Eventogrammer, version 6.18.0")
+    print(f"Eventogrammer, version 6.18.1")
     print(f"Adaptation of: https://github.com/qiuqiangkong/audioset_tagging_cnn")
     print(f"Recent Material Changes:")
     print(f"* Checkpoints saved before PyTorch 1.6 load again: the Model Loading stage")

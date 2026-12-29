@@ -167,7 +167,7 @@ Batch notes: inputs may be files, folders, or both (`-d` is repeated freely); du
 
 - **The script resolves its own path first.** `__file__` keeps the *link's* path, so the old `dirname(__file__)/../utils` only worked because the real script lived in `pytorch/`; launched through the repo-root convenience alias `audio_tag.py -> pytorch/audioset_tagging_cnn_inference_6.py` it pointed one directory above the repo and died with `ModuleNotFoundError: No module named 'utilities'`. `SCRIPT_FILE = os.path.realpath(__file__)` now anchors the `sys.path` insert, `PROJECT_ROOT`, the AI-guide copy and the Shapash launcher, so every spelling of the path behaves identically. `utils/config.py` uses `realpath` for the same reason.
 - **Recursive scans follow linked folders.** `os.walk()` does not descend into symlinked directories, so a batch tree assembled out of links (`clips/ -> /mnt/drive/clips`) was silently half-processed. `_scan_media()` is a stack-based walker with a `realpath` visited-set as its loop guard. A symlink *file* is accepted when either its own name or its target's name carries a media extension (`current -> rec001.wav`).
-- **Dedup by target, artefacts by alias.** `collect_inputs()` de-duplicates on `realpath` (one file reached through two links is processed once) but returns the path **as given**, and `media_stem()` names the output folder from that spelling. A folder of aliases therefore stays a self-contained batch folder, instead of scattering artefacts next to whatever the links point at — which may be a read-only or removable mount. `utilities.get_filename()` is deliberately *not* used for this: it `realpath()`s its argument, so `alias_tone.wav -> tone.wav` used to produce `tone_<ckpt>_audioset_tagging_cnn/`.
+- **Dedup by target, artefacts by alias.** `collect_inputs()` de-duplicates on `realpath` (one file reached through two links is processed once) but returns the path **as given**, and the output folder is named from that spelling *including its extension* (`alias_tone.wav_<ckpt>_audioset_tagging_cnn/`). A folder of aliases therefore stays a self-contained batch folder, instead of scattering artefacts next to whatever the links point at — which may be a read-only or removable mount. `utilities.get_filename()` is deliberately *not* used for this: it `realpath()`s its argument, so `alias_tone.wav -> tone.wav` used to produce `tone_<ckpt>_audioset_tagging_cnn/`. Keeping the extension also stops `clip.wav` and `clip.mp3` (same stem, different containers) from sharing one folder; see §20.
 
 ### Quick Reference Table for Your Files
 
@@ -500,7 +500,7 @@ Tips & Environment Hacks:
 
 - **`audio_tag.py` (the repo-root symlink to this script) now runs.** See *Symlinks and aliases (v6.16.0)* above. The `ModuleNotFoundError: No module named 'utilities'` in the report was the whole story: `os.path.dirname(__file__)` is the *link's* directory, and `../utils` from the repo root is one level above the repo. Verified from the repo root, from `/tmp` via the alias, and on a 6-second clip: `python3 audio_tag.py --help` and a full run both work.
 - **Dashboard legend sorted alphabetically** (`casefold()`, so "air conditioning" files under A, with a stable tiebreak on the raw label). 527 traces in AudioSet index order made the legend a taxonomy wall; the screenshot that prompted this shows six columns of links with no findable order. Colour assignment follows the sorted order, so a class keeps one colour within a dashboard, and the Python-side sort keeps reruns byte-identical.
-- **Tested:** flat scan of a folder holding a file alias, an extension-less alias (`current -> rec001.wav`) and a linked directory; `--recursive` through a linked directory with a deliberate link loop (`media/loop -> ../batch`), which the visited-set stops; dedup of one target reached by three spellings; artefacts written as `alias_tone_<ckpt>_audioset_tagging_cnn/` next to the alias; and an immediate rerun taking the `✅ Skipping …` path in 0.3 s.
+- **Tested:** flat scan of a folder holding a file alias, an extension-less alias (`current -> rec001.wav`) and a linked directory; `--recursive` through a linked directory with a deliberate link loop (`media/loop -> ../batch`), which the visited-set stops; dedup of one target reached by three spellings; artefacts written as `alias_tone.wav_<ckpt>_audioset_tagging_cnn/` next to the alias; and an immediate rerun taking the `✅ Skipping …` path in 0.3 s.
 
 ### December 2026 — v6.17.0: the master grid is the model's decision clock
 
@@ -589,3 +589,29 @@ GitHub-release mirror in §18. Reading its own output produced five guide fixes:
 - **Snippet/path fixes.** HDF5 labels are plain display names (no index prefix), so the
   old `split(', ', 1)[-1]` truncated comma-bearing names; the appendix's hard-coded
   `~/Downloads/GitHub/...` paths became `<REPO>`.
+
+## 20. End-to-end test on the bundled R9 clip (2026-12-29)
+
+Ran the two media files shipped in `resources/` (`R9_ZSCveAHg_7s.wav` and
+`R9_ZSCveAHg_7s.mp3`) in one batch on a 4-thread AMD EPYC 7763 container.
+`peakperf -r 3` (Zen 3 AVX2, 4 threads) measured **201.6 ± 1.7 GFLOP/s**.
+
+- **Environment setup needed three fixes:** `matplotlib` and `pandas` were missing,
+  and the existing `torchaudio 2.11.1` / `torchcodec 1.0.0` wheels were CUDA-linked
+  (`libcudart.so.13` / `libnvrtc.so.13` missing) while torch was CPU-only. The §18
+  tip fixed it: `pip install -U torch torchaudio torchcodec --extra-index-url
+  https://download.pytorch.org/whl/cpu`; weights from the §18 mirror matched SHA-256.
+- **Bug found and fixed (v6.18.1):** output folders used `media_stem()` (extension
+  stripped), so the wav and mp3 shared `R9_ZSCveAHg_7s_<ckpt>_audioset_tagging_cnn/`.
+  The wav ran, then the mp3 was reported `✅ Skipping` in 0.3s — its artifacts
+  silently belonged to the wav. `output_dir_for()` now uses the full basename
+  including extension (`R9_ZSCveAHg_7s.wav_<ckpt>_audioset_tagging_cnn/`);
+  `media_stem()` remains for titles, video basenames and scratch names.
+- **Post-fix cold batch (all five artifacts):** wav 3.1 s wall, mp3 1.6 s wall, 4.8 s
+  loop total / 8.2 s process since exec, 7.96 s user + 1.70 s sys, 117 % CPU, peak
+  RSS 1,167,672 KB, 0 swaps. Immediate rerun: both `skipped` in 0.2 s each (0.5 s
+  total, 430 MB RSS).
+- **Artifacts verified:** 7.04 s → 22 rows at 3.125 Hz, `stft_viz (513, 22)`,
+  `framewise_output (22, 527)`; guide copied at v3.4.0; CSV 12–13 lines (includes a
+  0.0126-peak row — confirms the corrected floor wording in §19); HTML 4.7 MB.
+  Top class `Speech` peaks 0.83 (wav) / 0.84 (mp3).
