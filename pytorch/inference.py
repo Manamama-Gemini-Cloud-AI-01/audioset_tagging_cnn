@@ -9,7 +9,7 @@ import torch
 
 from utilities import create_folder, get_filename
 from models import *
-from pytorch_utils import move_data_to_device
+from pytorch_utils import move_data_to_device, load_checkpoint
 import config
 
 
@@ -38,7 +38,7 @@ def audio_tagging(args):
         hop_size=hop_size, mel_bins=mel_bins, fmin=fmin, fmax=fmax, 
         classes_num=classes_num)
     
-    checkpoint = torch.load(checkpoint_path, map_location=device)
+    checkpoint = load_checkpoint(checkpoint_path, map_location=device)
     model.load_state_dict(checkpoint['model'])
 
     # Parallel
@@ -108,7 +108,7 @@ def sound_event_detection(args):
         hop_size=hop_size, mel_bins=mel_bins, fmin=fmin, fmax=fmax, 
         classes_num=classes_num)
     
-    checkpoint = torch.load(checkpoint_path, map_location=device)
+    checkpoint = load_checkpoint(checkpoint_path, map_location=device)
     model.load_state_dict(checkpoint['model'])
 
     # Parallel

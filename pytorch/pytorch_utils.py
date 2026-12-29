@@ -1,8 +1,42 @@
 import numpy as np
+import os
 import time
+import zipfile
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+
+def load_checkpoint(checkpoint_path, map_location=None):
+    """torch.load() that still accepts the official pre-1.6 PANNs checkpoints.
+
+    PyTorch 2.6 flipped the default of ``weights_only`` from False to True. The
+    safe loader only unpickles a zip container, and refuses anything else with
+    "Cannot use ``weights_only=True`` with a checkpoint that is not in the
+    zipfile format, such as one saved before PyTorch 1.6". Every PANNs ``.pth``
+    published on Zenodo predates 1.6 (or was written with
+    ``_use_new_zipfile_serialization=False``), so it is a bare pickle and dies at
+    the Model Loading stage on weights that are perfectly fine.
+
+    This is not a bug in the checkpoint, and converting it is not necessary: the
+    container decides the loader. A zip-format checkpoint keeps the vetting
+    ``weights_only=True`` path; a legacy pickle is loaded with
+    ``weights_only=False``, which is safe enough here because the weights are a
+    local copy of the official release. Nothing is written or re-saved.
+    """
+    zip_format = zipfile.is_zipfile(checkpoint_path)
+    if not zip_format:
+        print(f"\033[1;33mNote: '{os.path.basename(checkpoint_path)}' is a legacy "
+              f"(pre-1.6 / non-zipfile) pickle checkpoint, so it is loaded with "
+              f"weights_only=False. That trusts the file: use it only for weights "
+              f"from a known source (e.g. the official Zenodo release).\033[0m")
+    try:
+        return torch.load(checkpoint_path, map_location=map_location,
+                          weights_only=zip_format)
+    except TypeError:
+        # torch < 1.13 has no weights_only argument at all; the default is unsafe
+        # there anyway, so the plain call is equivalent.
+        return torch.load(checkpoint_path, map_location=map_location)
 
 
 def move_data_to_device(x, device):

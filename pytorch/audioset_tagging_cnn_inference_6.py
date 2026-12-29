@@ -93,7 +93,7 @@ SCRIPT_DIR = os.path.dirname(SCRIPT_FILE)
 sys.path.insert(1, os.path.join(SCRIPT_DIR, '..', 'utils'))
 from utilities import create_folder
 from models import *
-from pytorch_utils import move_data_to_device
+from pytorch_utils import move_data_to_device, load_checkpoint
 import config
 
 # ---------------------------------------------------------------------------
@@ -409,7 +409,7 @@ def load_model_cached(args, device):
     model = Model(sample_rate=args.sample_rate, window_size=args.window_size,
                   hop_size=args.hop_size, mel_bins=args.mel_bins,
                   fmin=args.fmin, fmax=args.fmax, classes_num=config.classes_num)
-    checkpoint = torch.load(args.checkpoint_path, map_location=device)
+    checkpoint = load_checkpoint(args.checkpoint_path, map_location=device)
     model.load_state_dict(checkpoint['model'])
     model.to(device)
     model.eval()
@@ -1952,11 +1952,14 @@ def build_parser():
 
 
 def print_banner(input_hint):
-    py_ver = f"{sys.version_info.major}.{sys.version_info.minor}"
 
-    print(f"Eventogrammer, version 6.17.0")
+    print(f"Eventogrammer, version 6.18.0")
     print(f"Adaptation of: https://github.com/qiuqiangkong/audioset_tagging_cnn")
     print(f"Recent Material Changes:")
+    print(f"* Checkpoints saved before PyTorch 1.6 load again: the Model Loading stage")
+    print(f"  passed weights_only=False (torch >= 2.6 default) for legacy pickle .pth")
+    print(f"  files, instead of dying on the official Zenodo weights. Nothing is")
+    print(f"  converted or re-saved; zip-format checkpoints keep the safe loader.")
     print(f"* Symlinks and aliases work: `python audio_tag.py` (a repo-root alias) no longer")
     print(f"  dies on imports; recursive scans follow linked folders; artifacts land next to")
     print(f"  the alias you typed.")
@@ -1996,19 +1999,21 @@ def print_banner(input_hint):
     print()
 
     print("Tips & Environment Hacks:")
-    print("* For 'undefined symbol' (e.g. torch_from_blob), 'Invalid argument' crashes, or SIGABRT:")
-    print("  Root Cause: ABI Collision. You likely have a mix of 'apt' (Debian) and 'pip' (Official) Torch packages.")
-    print("  The C++ backend becomes a 'hollow shell'—importing the Python part works, but touching the C++ core kills the process.")
-    print("  Fix: Uninstall ALL apt versions and 'pip install -U' the whole stack together to ensure binary alignment:")
-    print("  Run: pip install -U torch torchaudio torchcodec --extra-index-url https://download.pytorch.org/whl/cpu")
-    print("* If Torchcodec errors (e.g., 'libnvrtc.so.13 not found'):")
-    print("  Root Cause: CUDA Ghosting. Standard wheels link to NVIDIA libraries.")
-    print("  Fix: 'pip uninstall torchcodec' . Use the --extra-index-url above to force CPU-only binaries: 'pip install --upgrade torchcodec --extra-index-url https://download.pytorch.org/whl/cpu'. Or downgrade to match versions, use: 'pip index versions torchcodec' to match. ")
-    print("* If you see 'NotImplementedError: sys.platform = android' after an update:")
-    print(f"  Edit: /data/data/com.termux/files/usr/lib/python{py_ver}/site-packages/torchaudio/_internally_replaced_utils.py")
-    print("  Change 'if sys.platform == \"linux\":' to 'if sys.platform == \"android\":'")
-    print("* If some coverage numba error: do 'apt remove python3-coverage'. Be careful with the below python modules if they have parallel apt based install versions, use one or the other then: 'python -m pip install torch torchaudio torchcodec --upgrade --extra-index-url https://download.pytorch.org/whl/cpu ' : do check these against their apt versions. For anything torch or torchcodec related: sudo apt install libpython3.* to avoid .so file linkage problems")
-    print("* If: 'LibsndfileError: File contains data in an unimplemented format', then 'git clone https://github.com/libsndfile/libsndfile.git' and install it in e.g. Termux. Or run in Proot.")
+    print("* If in doubt, update the torch stack FIRST — all three from the same CPU index,")
+    print("  with no apt copy of torch left in the way. That is the cure for 'undefined")
+    print("  symbol' (e.g. torch_from_blob), SIGABRT or 'Invalid argument' at the first real")
+    print("  call, and for a torchcodec that cannot find one of its shared libraries:")
+    print("  python -m pip install -U torch torchaudio torchcodec --extra-index-url https://download.pytorch.org/whl/cpu")
+    print("  Mixing apt and pip links half a C++ backend: the import works and the first")
+    print("  tensor operation kills the process. Pin instead of upgrade only if you must")
+    print("  ('pip index versions torchcodec').")
+    print("* If: 'Cannot use weights_only=True with a checkpoint that is not in the zipfile format':")
+    print("  PyTorch >= 2.6 defaults torch.load(weights_only=True), and the PANNs .pth files")
+    print("  on Zenodo were pickled before 1.6. The weights are fine and need no converting —")
+    print("  load_checkpoint() in pytorch_utils.py spots the legacy container and passes")
+    print("  weights_only=False itself.")
+    print("* If: 'LibsndfileError: File contains data in an unimplemented format': the system")
+    print("  libsndfile predates the input's codec; update it, or run in Proot.")
     print()
 
     print(f"Dependency Versions:")
