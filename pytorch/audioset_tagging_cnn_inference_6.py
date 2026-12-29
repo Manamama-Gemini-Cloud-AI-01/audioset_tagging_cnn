@@ -315,6 +315,13 @@ DEFAULT_CHECKPOINT_NAME = 'Cnn14_DecisionLevelMax_mAP=0.385.pth'
 CHECKPOINT_URL = ('https://zenodo.org/record/3987831/files/'
                   'Cnn14_DecisionLevelMax_mAP%3D0.385.pth?download=1')
 CHECKPOINT_URL_BASE = 'https://zenodo.org/record/3987831/files/'
+# The weights live outside git. Zenodo is the publisher's copy, but it is blocked
+# on some networks and sandboxes, so the GitHub release asset below is the one we
+# recommend first: same bytes, far more reachable. Note the asset has its own
+# filename, hence -o, and that --fail matters (below).
+CHECKPOINT_MIRROR_URL = ('https://github.com/Blueturboguy07/publikclip/releases/download/'
+                         'models-v1/panns_cnn14_decisionlevelmax.pth')
+CHECKPOINT_SHA256 = 'dd3b4043a87d4ec13df8082c0fcfee3fb5084151808e47e060987a95eabdd142'
 
 # Extensions a folder scan will pick up. Deliberately conservative: the decoder
 # can open more than this, but a directory listing must not swallow .json/.h5
@@ -376,10 +383,17 @@ def resolve_checkpoint(requested, model_type=DEFAULT_MODEL_TYPE):
     for directory in CHECKPOINT_DIRS:
         print(f"  {directory}")
     print()
+    target = os.path.join(CHECKPOINT_DIRS[0], DEFAULT_CHECKPOINT_NAME)
     print("Download the 'Cautious Listener' (SED-capable, the default) with:")
-    print(f'\033[1;32mwget -O "{os.path.join(CHECKPOINT_DIRS[0], DEFAULT_CHECKPOINT_NAME)}" '
-          f'"{CHECKPOINT_URL}"\033[0m')
-    print("Other architectures (replace <name> with e.g. Cnn14_mAP=0.431.pth):")
+    print(f'\033[1;32mcurl -L --fail -o "{target}"')
+    print(f'  "{CHECKPOINT_MIRROR_URL}"')
+    print(f'echo "{CHECKPOINT_SHA256}  {target}" | sha256sum -c\033[0m')
+    print("--fail is not optional: without it a mistyped URL saves the 9-byte")
+    print("'Not Found' page as if it were the model. Stop if the checksum fails.")
+    print()
+    print("The publisher's own copy (may be blocked on some networks):")
+    print(f"  {CHECKPOINT_URL}")
+    print("Other architectures exist only at Zenodo (replace <name> with e.g. Cnn14_mAP=0.431.pth):")
     print(f"  {CHECKPOINT_URL_BASE}<name>?download=1")
     return None
 
@@ -1957,9 +1971,11 @@ def print_banner(input_hint):
     print(f"Adaptation of: https://github.com/qiuqiangkong/audioset_tagging_cnn")
     print(f"Recent Material Changes:")
     print(f"* Checkpoints saved before PyTorch 1.6 load again: the Model Loading stage")
-    print(f"  passed weights_only=False (torch >= 2.6 default) for legacy pickle .pth")
-    print(f"  files, instead of dying on the official Zenodo weights. Nothing is")
-    print(f"  converted or re-saved; zip-format checkpoints keep the safe loader.")
+    print(f"  passed weights_only=False for legacy pickle .pth files, instead of dying")
+    print(f"  on the official PANNs weights. (torch 2.6 made weights_only=True the")
+    print(f"  default; 2.16 extended that default to rejecting old-format files. On 2.14")
+    print(f"  and earlier either setting loads them.) Nothing is converted or re-saved;")
+    print(f"  zip-format checkpoints keep the safe loader.")
     print(f"* Symlinks and aliases work: `python audio_tag.py` (a repo-root alias) no longer")
     print(f"  dies on imports; recursive scans follow linked folders; artifacts land next to")
     print(f"  the alias you typed.")
@@ -2008,10 +2024,12 @@ def print_banner(input_hint):
     print("  tensor operation kills the process. Pin instead of upgrade only if you must")
     print("  ('pip index versions torchcodec').")
     print("* If: 'Cannot use weights_only=True with a checkpoint that is not in the zipfile format':")
-    print("  PyTorch >= 2.6 defaults torch.load(weights_only=True), and the PANNs .pth files")
-    print("  on Zenodo were pickled before 1.6. The weights are fine and need no converting —")
+    print("  PyTorch 2.6 made weights_only=True the default; from 2.16 that default also")
+    print("  rejects old-format (non-zip) checkpoints, which is what the PANNs .pth files")
+    print("  are (pickled before 1.6). The weights are fine and need no converting —")
     print("  load_checkpoint() in pytorch_utils.py spots the legacy container and passes")
-    print("  weights_only=False itself.")
+    print("  weights_only=False itself. The boundary is the torch version, not the data:")
+    print("  on 2.14 and earlier the same file loads under either setting.")
     print("* If: 'LibsndfileError: File contains data in an unimplemented format': the system")
     print("  libsndfile predates the input's codec; update it, or run in Proot.")
     print()

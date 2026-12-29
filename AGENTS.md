@@ -523,3 +523,48 @@ Tips & Environment Hacks:
   - Two files logged `[mp3float] Header missing / Error while decoding stream` during the Sanitary Gate and still completed: ffmpeg recovered, exit status 0, and the CBR transcode was valid. Non-fatal, but worth knowing it appears in a healthy run.
 - **Content sanity check** (not a bug, just what a quiet 10 h recording looks like): only **3.2 %** of rows have any class above 0.5 and 33.8 % above 0.05. `Speech` peaks at 0.859 and holds >0.5 for 3.1 % of rows (≈20 min); `Thunder`/`Rain` reach 0.78–0.82 but for ~0.1 % of rows — the §5 "wind / cable friction / handling noise" signature, not weather. 625 CSV events ≈ one per 62 s.
 - **Pending (tomorrow's work, in value order):** (1) visual cap for the dashboard; (2) per-file RSS/swap reporting; (3) trim the padded tail.
+
+## 18. Fresh sandbox / blocked network (measured 2026-12-29)
+
+One CPU-only cloud sandbox (Linux, Python 3.13, torch 2.16.0, 2 cores) could not
+reach Zenodo, `huggingface.co`, the PyTorch CPU wheel index, or the GitHub API.
+The recipe below worked there. Network rules differ per sandbox — the only
+sandbox-specific fact is *which* hosts were blocked, so treat the rest as portable.
+
+**Weights.** Fetch the GitHub release asset first: same bytes as Zenodo and far more
+reachable. `-o` is required because the asset carries a different filename, and
+`--fail` is not optional — without it a mistyped URL saves the 9-byte "Not Found"
+reply as if it were the model (this happened in the session).
+
+```
+curl -L --fail -o 'Cnn14_DecisionLevelMax_mAP=0.385.pth' \
+  https://github.com/Blueturboguy07/publikclip/releases/download/models-v1/panns_cnn14_decisionlevelmax.pth
+echo 'dd3b4043a87d4ec13df8082c0fcfee3fb5084151808e47e060987a95eabdd142  Cnn14_DecisionLevelMax_mAP=0.385.pth' | sha256sum -c
+```
+
+Stop on mismatch: the mirror is third-party and the checksum is the only thing
+making it safe. The publisher's own copy is Zenodo record 3987831 — official, but
+the first thing a restricted network blocks. Put the file in the repository root;
+`CHECKPOINT_DIRS` searches there first and `.gitignore` keeps `*.pth` out of commits.
+
+**Torch.** Use a lean CPU-only build; plain `pip install torch` from PyPI drags in
+several GB of CUDA libraries. `--cpu` forces CPU at run time.
+
+**Measured there:** a 10 min 19 s MP3 took **27 s on 2 cores, ~2 GiB peak RSS**.
+
+### Checkpoint format vs torch version
+
+Old PANNs `.pth` files are bare pickles (pre-1.6 container). Measured on the same
+tiny old-format file, with no override variable set:
+
+| `torch.load` on an old-format file | torch 2.14.0 | torch 2.16.0 |
+|---|---|---|
+| default | loads | `pickle.UnpicklingError` |
+| `weights_only=True` | loads | `pickle.UnpicklingError` |
+
+So the failure boundary is **2.16, not 2.6**: 2.6 only made `weights_only=True` the
+default; rejecting old-format files came with 2.16 (listed there under
+backwards-incompatible changes). `load_checkpoint()` in `pytorch/pytorch_utils.py`
+inspects the container and passes `weights_only=False` for a legacy pickle, so it
+behaves the same on every version — and the corollary is that on ≤ 2.15
+`weights_only=True` was never protecting you from a legacy file anyway.

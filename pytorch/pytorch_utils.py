@@ -13,16 +13,24 @@ def load_checkpoint(checkpoint_path, map_location=None):
     PyTorch 2.6 flipped the default of ``weights_only`` from False to True. The
     safe loader only unpickles a zip container, and refuses anything else with
     "Cannot use ``weights_only=True`` with a checkpoint that is not in the
-    zipfile format, such as one saved before PyTorch 1.6". Every PANNs ``.pth``
-    published on Zenodo predates 1.6 (or was written with
+    zipfile format, such as one saved before PyTorch 1.6".
+
+    That refusal is version-dependent, and the distinction is easy to misstate:
+    measured 2026-12-29, torch 2.14.0 loads an old-format file under *either*
+    setting, while 2.16.0 raises ``pickle.UnpicklingError`` — the old-format
+    rejection appears in 2.16's backwards-incompatible changes. Every PANNs
+    ``.pth`` published on Zenodo predates 1.6 (or was written with
     ``_use_new_zipfile_serialization=False``), so it is a bare pickle and dies at
-    the Model Loading stage on weights that are perfectly fine.
+    the Model Loading stage on 2.16+ on weights that are perfectly fine.
 
     This is not a bug in the checkpoint, and converting it is not necessary: the
     container decides the loader. A zip-format checkpoint keeps the vetting
     ``weights_only=True`` path; a legacy pickle is loaded with
-    ``weights_only=False``, which is safe enough here because the weights are a
-    local copy of the official release. Nothing is written or re-saved.
+    ``weights_only=False``. That trusts the file — and on <= 2.15 the argument was
+    no protection for legacy pickles anyway, since 2.14 loaded them either way —
+    so it is sound only for weights from a known source. The loader cannot verify
+    provenance: check the published SHA-256 if the file came from anywhere other
+    than Zenodo. Nothing is written or re-saved.
     """
     zip_format = zipfile.is_zipfile(checkpoint_path)
     if not zip_format:
