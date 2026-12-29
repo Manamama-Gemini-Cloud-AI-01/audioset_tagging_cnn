@@ -757,9 +757,10 @@ PAGE_HTML = r"""<!DOCTYPE html>
   <span id="status">connecting…</span>
 </header>
 <main>
-  <div id="bars"><span class="hint">Waiting for the first 3.125 Hz decisions…</span></div>
   <canvas id="heat"></canvas>
-  <p class="hint">Scrolling eventogram (rolling window, 3.125 decisions/s). Top rows are the strongest classes in the visible history.</p>
+  <div id="bars"><span class="hint">Waiting for the first 3.125 Hz decisions…</span></div>
+  
+  <p class="hint">Scrolling eventogram (rolling window, 3.125 decisions/s). Version: ${server_version}. Top rows are the strongest classes in the visible history. </p>
 </main>
 <script>
 const barsEl = document.getElementById('bars');
@@ -899,7 +900,9 @@ function draw() {
     const x = left + ((r.t - windowStart) / span) * plotW;
     if (x + cellW < left || x > left + plotW) continue;
     for (let j = 0; j < k; j++) {
-      const v = r.p[chosen[j]] / 1000;
+      // const v = r.p[chosen[j]] / 1000;
+      // The current scores are low and the colour scale is linear, so almost everything is dark blue. In draw(), this boosts weak events (the bar numbers stay unchanged):
+      const v = Math.sqrt(r.p[chosen[j]] / 1000);
       if (v <= 0.002) continue;
       ctx.fillStyle = heatColor(v);
       ctx.fillRect(x, topPad + j * rowH, cellW + 0.6, rowH + 0.6);
@@ -997,7 +1000,7 @@ poll();
 
 
 class LiveHandler(BaseHTTPRequestHandler):
-    server_version = 'AudiosetLive/1.0'
+    server_version = 'AudiosetLive/1.1.3'
 
     def log_message(self, fmt, *args):
         pass
@@ -1013,7 +1016,8 @@ class LiveHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path in ('/', '/index.html'):
-            self._send_bytes(200, 'text/html; charset=utf-8', PAGE_HTML.encode('utf-8'))
+            page = PAGE_HTML.replace('${server_version}', self.server_version)
+            self._send_bytes(200, 'text/html; charset=utf-8', page.encode('utf-8'))
             return
         if parsed.path == '/updates':
             try:
@@ -1029,8 +1033,7 @@ class LiveHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         self._send_bytes(404, 'text/plain; charset=utf-8', b'not found\n')
-
-
+        
 def start_server(host, port, hub):
     server = ThreadingHTTPServer((host, port), LiveHandler)
     server.daemon_threads = True
@@ -1143,6 +1146,7 @@ def build_parser():
 
 
 def main(argv=None):
+    print()
     parser = build_parser()
     args = parser.parse_args(argv)
     if not any((args.input, args.cmd, args.replay, args.termux_mic)):
@@ -1203,8 +1207,9 @@ def main(argv=None):
     if host in ('0.0.0.0', ''):
         url = f"http://127.0.0.1:{port}/"
     if not args.quiet:
+        print()
         print(f"Live graph: {url}", flush=True)
-
+        print()
     stop = threading.Event()
     done = _CaptureDone()
     if args.input:
