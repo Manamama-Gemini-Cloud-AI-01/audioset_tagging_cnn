@@ -220,7 +220,7 @@ To achieve 100% CPU utilization (800% on 8 cores), the HDF5 logging pipeline was
 - **Pre-Allocation:** HDF5 datasets are now pre-allocated based on the file duration. This eliminates the metadata overhead of resizing the file 170+ times during the run.
 - **Buffered Writes:** Redundant `h5_file.flush()` calls were removed, allowing the OS to manage disk I/O in the background without stalling the AI math.
 
-## 11. Performance Baseline (Verified 2026)
+## 11. Performance Baseline 
 
 On an 8-core CPU system (Ubuntu), the optimized pipeline achieves:
 
@@ -232,31 +232,15 @@ On Android/Termux (aarch64) with the `master` stable branch (CBR MP3 + HDF5 Visu
 - **Throughput:** ~3.2x real-time speed (1.5 hours of audio analyzed in ~26 minutes).
 - **RAM Footprint:** ~3.8 GB Peak RSS (Comfortably within 5.7 GB RAM limit).
 - **Stability:** CBR pre-encoding + HDF5 persistence eliminates decoder-drift and 'libmpg123' sync errors on long-form (1h+) media.
-- **Superseded 2026-12-29 (current torch 2.15 stack):** see the dated note below — the old 3.2x/3.8 GB numbers are from the 2026 wheels, before PyTorch's Termux build improved.
 
-### Termux current measurement (2026-12-29, same Android 11 device, kernel 4.14)
 
-The old section above and the Proot comparison below were written when the Termux wheel behaved very differently. On the current stack — **Torch 2.15.0, Torchaudio 2.11.1, Torchcodec 0.17.0, Python 3.14.6** — the same phone ran `audio_tag.py` on the 2 min 3 s m4a from `termux-microphone-record` (8 kHz mono AAC, 12.2 kb/s) through all five artifacts (HDF5, PNG, Plotly HTML, CSV, delta JSON; no video) with:
+### Termux current measurement (
 
 - **Total: wall 66.4 s | since exec 86.0 s | cpu 106.3 s | peak RSS 2905 MB | ram free 2165 MB** (1.86x real-time for the artifact-heavy short-file pipeline; the short clip pays the CBR transcode/model-load overhead that long-file throughput hides).
 - **Proot Debian vs native Termux:** now only **~5–10% faster in Proot** (Debian's OpenMP setup is the remaining edge), not the ~2x gap measured earlier. The old Proot table/H1–H4 hypotheses below are kept as history from the older wheels; do not use them to predict current Termux performance or to justify avoiding native Termux.
 - **h5py warning:** HDF5 2.3.1 is loaded against an h5py built for 2.2.0 (`UserWarning`); non-fatal in this run.
 - **Native mic output:** `termux-microphone-record` defaults to 8 kHz mono AAC 12.2 kb/s and an unfinished MP4/M4A while recording (no `moov`/audio stream visible until finalised). For analysis pass `-r 48000 -b 192 -c 1`; for live capture use a WAV/PCM stream/FIFO (or the segmented fallback in `pytorch/audioset_tagging_cnn_live.py`).
 
-Measured 2026-11-21 on the 4-thread i5-5200U host (56-minute video, no video flags):
-
-- **Full run:** 7:23 wall clock (~7.6x real-time), 139% CPU, 2.2 GB peak RSS, 0 swaps.
-- **Dashboard-only rerun** (HDF5 present, one artifact deleted): ~18 s, with the model and the audio transcode both skipped.
-
-Measured 2026-12-07 on the same host, **v6.17.0** (3.125 Hz master grid), a whole folder in one process — 4 files, 12 h 32 m of audio, every artifact except video:
-
-| File | Duration | Native SR | Wall | Speed | CPU |
-|---|---|---|---|---|---|
-| `2026-07-14 08.49.26.mp3` | 10:45:11 | 16 kHz | 3,227.5 s | **12.0x** | 5,770 s |
-| `RECORDING.mp3` | 2:07 | 16 kHz | 16.0 s | 7.9x | 20 s |
-| `artist_2024-01-07…mp3` | 1:21:48 | 11.025 kHz | 379.7 s | 12.9x | 707 s |
-| `track.mp3` | 22:38 | 48 kHz | 128.0 s | 10.6x | 215 s |
-| **Batch** | **12:32** | — | **1:02:39** | **12.0x** | 178 % CPU |
 
 - **Peak RSS 5,499 MB** (`time -v`: 5,630,872 KB), `Swaps: 0`, exit 0. 215 chunks for the 10 h 45 m file, 15 s each.
 - **It was a near miss, not a comfortable pass.** `earlyoom` fires at 10 % of RAM (785 MB); the lowest `MemAvailable` during the run was **977 MB** — about 190 MB of margin. The earlier failures on the same file died at 3,705 MB RSS because the desktop was holding ~2.6 GB more. **Peak RSS is therefore not a constant of the pipeline, it is a budget**: the same job that is killed at 3.7 GB on a busy desktop completes at 5.5 GB on an empty one.
@@ -265,78 +249,9 @@ Measured 2026-12-07 on the same host, **v6.17.0** (3.125 Hz master grid), a whol
 
 
 
-**Historical (pre-2.15 wheels; superseded by the 2026-12-29 note above — current Proot edge is only ~5–10%):**
-
-More results, further to: `time python test_specs.py` tests: 
-
-| Category                  | Proot Debian (6.17 kernel) | Termux (4.14 Android kernel) | Ratio / Winner           |
-| ------------------------- | -------------------------- | ---------------------------- | ------------------------ |
-| **Wall time** (full diag) | **53.3s**                  | **106.9s**                   | **~2.0x** Proot          |
-| **CPU %**                 | 345%                       | 411% (but misleading)        | Proot more effective     |
-| **User time**             | 178.6s                     | 362.8s                       | ~2x more work in Termux  |
-| **System time**           | **5.4s**                   | **76.9s**                    | **~14x** more overhead   |
-| **Minor page faults**     | **718k**                   | **6.73M**                    | **~9.4x** more in Termux |
-| **Involuntary ctx sw.**   | **27k**                    | **1.83M**                    | **~67x** more in Termux  |
-
-
-
-### Detailed Rediscussion of Hypotheses (Now With Both Sides)
-
-**Update 2026-12-29:** With PyTorch 2.15.0 the native Termux build improved enough that the old ~2x Proot wall-time gap collapsed to ~5–10% (Debian's better OpenMP accounts for the remainder). The text below documents what the old wheels did and why; treat it as historical diagnosis, not current guidance.
-
-**H1 — BLAS / Threading Backend (Primary culprit)**
-
-- **Proot**: Uses proper **OpenBLAS + libgomp**. Thread scaling shows real (though imperfect) gains. Matmul benefits from multi-threading.
-- **Termux**: USE_EIGEN_FOR_BLAS=ON dominates despite OpenBLAS being linked. Scaling is **dead** — 8 threads perform almost identically to 1 thread. This is the biggest single reason for the original script's 176% vs 403% CPU utilization.
-  → Eigen in this Termux wheel is not effectively using OpenMP / multi-core for the dense linear algebra that PyTorch falls back to.
-
-**H2 — Memory Allocator & Page Fault Pressure**
-
-- Proot (glibc ptmalloc) reuses memory cleanly → very low minor faults (5.7k in churn test).
-- Termux (bionic + scudo/jemalloc-like) releases pages aggressively between chunks → **~12x more minor faults** in the short test, and it scaled to **14x** in the real audio run.
-  Cold/warm access ratio is also worse (2.01x vs 1.23x). Android’s allocator + older kernel interacts poorly with PyTorch’s caching allocator under repeated large tensor churn.
-
-**H3 — Thread Scheduling & Kernel Friction**
-
-- Proot: Very low involuntary preemptions (good cache behavior).
-- Termux: Extremely high involuntary switches (ratio 306 vs 0.65). The Android kernel (4.14, heavily patched for mobile) + Termux’s LD_PRELOAD (libtermux-exec-direct-ld-preload.so) + possible cpuset/background restrictions keep kicking threads off cores. This destroys locality for convolution and matmul kernels.
-
-**H4 — Raw Hot-Path Throughput (CNN ops)** Proot is **substantially faster** on the exact operations the audio script uses:
-
-- MelSpectrogram: **198ms** vs **364ms** (~1.83x)
-- Conv2d block4 (heaviest): **99ms** vs **227ms** (~2.3x)
-- MiniCnn14 forward: **354ms** vs **649ms** (~1.83x)
-
-This directly explains why the real inference loop runs ~2x faster in Proot even though both environments "see" 8 cores.
-
-
-
-
-
-
-
-
 
 ## 12. Plotly Dashboard: The "Staircase" Bug Post-Mortem
 
-Historically, the interactive Plotly dashboard exhibited "blocky" or "staircase" shaped traces. 
-
-- **The Cause:** A "State Mismatch" where the Plotly phase was accidentally using high-resolution forensic data (100 Hz) but attempting to plot it against a low-resolution visualization timeline (5 Hz).
-- **The Fix:** The dashboard stage was moved to immediately follow the eventogram stage, so it uses the single master grid before any forensic reloads occur. This ensures organic, smooth, and time-accurate traces.
-
-### 4. Video Rendering Speed Hack (v6.6.3 Update)
-
-To enable full-length video visualization on mobile devices (Android/Termux), the rendering pipeline was refactored to eliminate the "Rendering Bottleneck" caused by redundant Matplotlib and MoviePy compositing calls.
-
-* **The Problem (30 FPS Redundancy):** Previously, both Static and Dynamic modes redrew the entire visualization 30 times per second. Since the internal data resolution is downsampled to 2 FPS, the script was performing identical, expensive calculations 15 times for every unique data point. This locked the CPU's Global Interpreter Lock (GIL), preventing multi-core utilization.
-* **The Solution (Data-Synchronous Caching):**
-  * **Precompute Phase:** All "Top 10 Events" and "Adaptive Window" logic is now executed once per unique data frame (2 FPS) before rendering begins.
-  * **Frame Caching:** The `make_frame` function now caches the last rendered image. For 14 out of every 15 video frames, it simply returns a pre-rendered buffer from RAM, bypassing Matplotlib and MoviePy's blending engine entirely.
-  * **OO-Matplotlib Transition:** Switched from `pyplot` to the Object-Oriented API for thread safety and faster canvas draws.
-* **Results:** 
-  * **Speed:** Rendering jumped from ~17 it/s to **130+ it/s** (a ~7x improvement).
-  * **Efficiency:** CPU utilization increased from ~150% to **460%+**, finally saturating all available cores for encoding.
-  * **Mobile Impact:** This optimization makes `--dynamic_eventogram` viable on Android devices, where CPU cycles are precious.
 
 ## 10. Shapash Unified Dashboard (Performance & Logic)
 
@@ -361,20 +276,6 @@ The current script "over-samples the canvas"—feeding 180,000 data points into 
 - **Fixed-Width Aggregation:** Cap the horizontal resolution of the in-RAM visual arrays (`stft` and `framewise_output`) to a constant value (≈8,000 columns for the dashboard; the PNG needs ~1,300).
 - **Running Max-Pool:** Collapse columns with a peak-preserving max-pool, so a 10 ms click is still drawn as a dot in a 10-hour overview.
 
-### 3. Measured status after v6.17.0 (2026-12-07, 10 h 45 m file)
-
-The 3.125 Hz grid fixed the *PNG's* memory problem by shrinking it 37.5 %; it did **not** fix the dashboard's, because the dashboard is O(rows × 527) in Python objects, not in pixels:
-
-| Artifact at 121,083 columns | Size | Verdict |
-|---|---|---|
-| `full_event_log.h5` | 505 MB | fine (was 674 MB at 5 Hz) |
-| `interactive_dashboard.html` | **656 MB** | **unusable in a browser** — 1.3x the HDF5 |
-| `detailed_events_…json` | 1.96 MB | fine (RLE works) |
-| `summary_events.csv` | 48 KB | fine |
-| `eventogram.png` | 411 KB | fine |
-
-The 656 MB is 656 million characters of JSON: 527 traces × 121,083 points, i.e. ~15x more points than a ~1,200 px canvas can show. At the 8,000-column cap the same dashboard is ~4.2 M points ≈ **42 MB** (15x smaller), hover and click-to-seek intact at ~4.8 s granularity on this file, while the HDF5 keeps all 121,083 rows for forensics. This is now the single highest-value fix in the pipeline — not for RAM alone, but because a 656 MB HTML cannot be opened by the human it was made for.
-
 ### 4. Expected Impact
 
 - **RAM Scaling:** Transition from **O(n)** (linear growth) to **O(1)** (constant footprint) for the visual consumers.
@@ -387,16 +288,6 @@ The 656 MB is 656 million characters of JSON: 527 traces × 121,083 points, i.e.
 
 Contrary to standard research scripts, running `pytorch/audioset_tagging_cnn_inference_6.py` (v6.13.x) on full tracks is **not "scary"** for system resources or terminal context. 
 
-- **Terminal Hygiene:** The script is engineered to output only concise high-level progress and info messages (e.g., "Chunk at Xm finished"). The three per-chunk `DEBUG:` prints that had survived from development (`Native Chunk Samples`, `Range … Raw Samples Shape`, `Processed Chunk Shape`) were removed in November 2026 for exactly this reason: they doubled the log volume of a batch for information that is derivable, so a 41-minute folder produced 28 lines of shapes that no reader needed.
-- **Data Redirection:** All massive probability matrices and frame-wise logs are redirected directly to disk (`full_event_log.h5`). 
-- **CLI Compatibility:** The Gemini CLI environment safely handles any unexpected long printouts by redirecting them to temporary files, ensuring your active context window remains clean for analytical reasoning.
-
-### 2. The "32kHz Ritual" (Inference vs. Native SR)
-
-You may notice that **Inference SR** (32,000 Hz) is often higher than the **Native SR** (e.g., 16,000 Hz). 
-
-- **Mandatory Compatibility:** The CNN models were trained exclusively on 32kHz audio. 
-- **Acoustic Focus:** Upsampling does not add new information, but it prevents the model from perceiving the world as "half-speed/octave-lower." It ensures the mathematical "paintbrushes" of the model land on the correct frequencies.
 
 ### 3. Environment & Dependency Hacks
 
@@ -406,81 +297,6 @@ You may notice that **Inference SR** (32,000 Hz) is often higher than the **Nati
 ### 4. Forensic Complement: Essentia
 
 While PANNs excel at identifying the **"Physical Reality"** (e.g., specific instruments, textures, or "Acoustic Metaphors"), it does not track musical grammar like Tempo or Key. To achieve a complete "Acoustic Archeology" profile, integrate **Essentia**:
-
-## 14. Work Log (June 2026)
-
-- **Sanitized Video Handling:** Implemented a "Sanitary Audio Gate" (the `sanitize` stage) in `pytorch/audioset_tagging_cnn_inference_6.py` to automatically extract audio from video/non-supported containers to an intermediate MP3 using `ffmpeg`.
-- **TorchCodec Transition:** Replaced `soundfile` with `torchcodec` for sample-accurate, memory-efficient chunked audio decoding.
-- **CBR Stabilization:** All input files are pre-processed to CBR MP3 (41 kbps) to eliminate MP3 seek-drift. The transcode is transient: written to the system temp directory and deleted at the end of the run. It is skipped entirely when neither inference nor a video render is requested.
-- **HDF5 Visual Persistence:** Added `stft_viz` dataset to HDF5, ensuring background spectrogram visualization is preserved across reruns.
-- **Interactive Dashboard Enhancements:** Added "The Acoustic Explorer" functionality. Integrated HTML5 `<video>` player, CSS fixes for full width, and JavaScript for click-to-seek functionality from the Plotly graph.
-- **Documentation:** Updated `docs/auditory_cognition_guide_template.md` to reflect HDF5-based data storage and updated the CLI commands.
-- **Diagnostic Resolution:** Fixed `BrokenPipeError` issues by refining the sanitization process and resolving script-level import conflicts (`UnboundLocalError`).
-
-### November 2026 — `audio_me.sh` removed; the script is the entry point
-
-- **Portability:** `utils/config.py` now anchors `metadata/class_labels_indices.csv` to `__file__` instead of the CWD. That relative path was the only reason the deleted wrapper had to `cd "$HOME/Downloads/GitHub/audioset_tagging_cnn"` — a hard-coded, single-machine path that also fed the `python` invocation, so the script could not run from another clone or user.
-- **Defaults moved into `build_parser()`:** `--model_type` defaults to `Cnn14_DecisionLevelMax`; `--checkpoint_path` is optional and resolved by `resolve_checkpoint()` against `DEFAULT_CHECKPOINTS` (the chosen path is echoed, so a batch never silently runs on the wrong weights); GPU is used automatically when present (`--no_cuda`/`--cpu` to force CPU); `--shapash` is a real flag (`launch_shapash()`) instead of an invisible launcher-only trap.
-- **Batch mode (`-d/--input_dir`, `--recursive`, `--ext`, plus positional paths):** `collect_inputs()` expands and de-duplicates, sorting lexically for a reproducible, resumable order. The model is loaded **once** per process and reused across files by `load_model_cached()` (keyed by architecture, weights and device), instead of one process, one torch import and one checkpoint read per file. `sound_event_detection()` now returns `'ok'`/`'skipped'`/`'failed'`; per-file exceptions are caught, the batch continues, `cleanup_scratch()` + `plt.close('all')` + `gc.collect()` run between files, an empty output folder left by a failed probe is removed, and the exit code is non-zero if any file failed (130 if interrupted).
-- **Temp scratch is PID-tagged:** `scratch_path()` writes `temp_<kind>_<pid>_<name>.<ext>`, and `sweep_stale_scratch()` deletes only leftovers whose owner PID is gone (legacy un-tagged names must be over an hour old). The wrapper's `rm -f "$TMPDIR"/temp_cbr_*` would delete the live intermediate of a concurrently running analysis, and its `read -p "Press Enter"` prompt blocked batch and cron runs forever.
-- **Resource report:** `format_usage_line()` replaces `$PREFIX/bin/time -v` (which silently fell back to `/bin/time` on desktop, since `$PREFIX` is Termux-only). It prints wall clock, CPU, peak RSS (`resource.getrusage`) and swap per file plus a total, which is all the old OOM-watch flag was ever used for.
-- **Latent bug fixed:** the dashboard's `<video src=...>` used `audio_path`, a *global* that only existed because `__main__` assigned it. In batch mode that global would have pointed at the last file for every dashboard. It now uses the per-run `source_media`.
-- **Measured effect of the cache** (4-thread CPU host, 7 s clip): first file 13.1 s, second file 1.5 s — the reuse path skips the ~11.6 s model-load stage. Verified on a mixed `.wav` + `.mp3` folder run from `/tmp` (i.e. not the project root).
-
-### November 2026 — Run report reconciled against `time -v`
-
-A 14-file, 41.4-minute batch (`.webm`/`.mkv`, 48 kHz sources, dashboard + PNG + CSV + JSON, no video) was timed externally with `time -v`. Three defects in the new report surfaced, all now fixed:
-
-- **CPU excluded children.** `time.process_time()` counts the interpreter only, so the report said `cpu 461.9s` where `time -v` measured `491.4 user + 49.2 sys = 540.6s`. The 78.7 s gap was almost exactly the CBR transcodes (measured 5.4 s of CPU per 3-minute file × 14). `cpu_seconds_total()` now sums `os.times()` including `children_*`; the same run reports `80.3s` vs `time`'s `81.3s` (was 15 % low, now <1 %).
-- **Swap was system-wide.** `psutil.swap_memory().used` grew from 677 MB to 1318 MB during the batch because of *other* applications, while `time -v` correctly said `Swaps: 0`. `own_swap_mb()` reads `VmSwap` from `/proc/self/status` and the field is omitted when zero, so "we swapped 1.3 GB" can no longer be misread from the log.
-- **Startup was invisible.** The batch clock starts in `main()`, after ~4 s of torch/torchaudio imports and the CUDA probe, so a fully skipped rerun printed `wall 0.1s` for a 6 s wait. The `Total` line now adds `since exec`, which tracks `time`'s `Elapsed` to within 0.1 s.
-
-Peak RSS reproduced `time`'s `Maximum resident set size` to the kilobyte throughout (2036 MB vs 2035.6 MB; 1908 MB vs 1907.8 MB), so `resource.getrusage` was already the right source. Throughput on this batch: 41.4 min of audio in 207.7 s of loop time (≈12× realtime, 2.6 CPU-seconds per audio-second including ffmpeg).
-
-Also removed in the same pass: three `DEBUG:` prints per chunk (`Native Chunk Samples`, `Range … Raw Samples Shape`, `Processed Chunk Shape`) that contradicted the terminal-hygiene rule in §13, and the bare `[13/13] Video Rendering` header that printed even when no video was requested (it now reads `— skipped; no video requested`).
-
-## 15. Forensic Temporal Resolution & The "Resolution Bottleneck" (GIGO Warning)
-
-Through extensive stress-testing and artifact inspection (June 2026), a fundamental architectural limit was discovered that renders high-resolution settings (e.g., 100 Hz) largely deceptive for the current pipeline.
-
-### 1. The 3.125 Hz "Thinking Rate"
-The primary model, `Cnn14_DecisionLevelMax`, is a 100 Hz "Container" built on a **3.125 Hz Engine**. 
-*   **The Culprit:** The model architecture contains 5 sequential pooling layers in the time dimension. 
-*   **The Math:** $2 \times 2 \times 2 \times 2 \times 2 = 32$ (downsampling factor). 
-*   **The Result:** $100\text{ Hz} / 32 = \mathbf{3.125\text{ Hz}}$. The model only calculates a fresh "thought" every 320ms.
-
-### 2. Deceptive High Resolution (The "Staircase" Effect)
-The model uses `nearest` neighbor interpolation to stretch its 3.125 Hz thoughts into a 100 Hz timeline.
-*   **The GIGO:** When running at `--ui_fps 100`, the script records 100 frames per second, but **31 out of every 32 frames are identical copies** of the first one.
-*   **Visual Impact:** This creates "Minecraft-style" flat plateaus in Plotly and MP4 visualizations.
-*   **Resource Waste:** Setting FPS to 100 increases file sizes (HDF5, HTML) by 5-10x and rendering time by 10x, but provides **zero new forensic information**.
-
-### 3. The "Ex Nihilo" Lesson for Future Agents
-Future AI agents are strictly forbidden from attempting to "optimize" Plotly or MP4 resolution via FPS flags alone. No amount of "Tactical Bulldogging" can carve resolution *ex nihilo* (out of nothing) when the model itself is the bottleneck.
-
-### 4. How to achieve True High Resolution (Plan)
-If forensic-grade temporal precision is required, the current `framewise_output` method must be abandoned in favor of:
-*   **Sliding Window SED:** Manually moving a 50ms window across the audio and running a **Global Tagging** model (`Cnn14`) on every step. This is computationally expensive but is the only way to recover sub-100ms "Acoustic DNA."
-
-**Current Recommendation:** `--ui_fps` defaults to **3.125 Hz**, which the code now derives from the model's own `interpolate_ratio` (32 hops per decision) rather than hard-coding a number. That is exactly one master row per fresh decision, so nothing is duplicated and nothing straddles. Every requested `--ui_fps` is snapped **down** to a whole multiple of the decision rate (5 → 3.125, 1 → 1.0417); asking for more than 3.125 cannot add information, it only duplicates rows. Measured on a 10 h 45 m file: 193,774 rows at 5 Hz vs 121,108 at 3.125 Hz (62.5 %), and only 0.99 % of the 5 Hz rows were bit-identical to their predecessor — the 97 % duplication exists at the model's 100 Hz output, not in the stored grid.
-
-### 5. What the stored grid actually is now (measured 2026-12-07, v6.17.0)
-
-The 10 h 45 m file re-ran at 3.125 Hz and the resulting `full_event_log.h5` was probed row by row:
-
-```
-framewise_output (121083, 527)   effective_ui_fps 3.125
-timestamps step median 0.3203 s
-bit-identical to previous row: 0.18 %
-distinct rows               : 120,867  (99.82 %)
-```
-
-Two conclusions:
-
-*   **Every stored row is a genuine, fresh decision.** The 0.18 % repeats are coincidental saturation, not interpolation copies — max-pooling a 32-row block of identical values returns that value unchanged, so no blend is introduced. The grid is now literally the model's thought sequence, 0.3203 s apart.
-*   **The "store only the 3 % that differ" idea is closed.** It was the right instinct aimed one axis too early: the duplicates never reached the file (they die inside the chunk, where 100 Hz is reduced to 5 Hz / 3.125 Hz before writing). Once aligned to whole decisions there is nothing left to strip — 99.82 % of rows are unique. Further compression must come from *pixels* (see §12), not from deduplication.
-
-Consequence for consumers: the stored grid grew *more* honest, not *more* sparse. The dashboard's problem is that it draws all 121,083 honest rows into a 1,200 px canvas, which is why its HTML is 656 MB.
 
 ## Branching & Experimental Strategy
 
@@ -495,13 +311,6 @@ Tips & Environment Hacks:
 * If Torchcodec errors (e.g., 'libnvrtc.so.13 not found'), simply remove it:
   Run: pip uninstall torchcodec  (The script will safely fallback to FFmpeg)
 
-## 16. Termux Environment Incompatibility (July 2026; inference stack resolved by 2026-12)
-
-- **Issue (historical):** The upgrade to Python 3.14.6 in Termux created a dependency deadlock for older `numba`/`llvmlite` packages.
-- **Symptom:** `numba` fails with `ValueError: unknown attr 'captures(none)'` in `llvmlite` and C++ compilation failures (`undeclared identifier 'call_cfunc'`) in `numba/_dispatcher.cpp` during source builds.
-- **Root Cause:** Deep ABI incompatibility between the Termux-provided `apt` packages (pinned to older CPython/LLVM APIs) and the CPython 3.14 interpreter.
-- **Current Status (2026-12-29):** The **core `audioset_tagging_cnn` inference stack works on Python 3.14.6** with Torch 2.15.0 / Torchaudio 2.11.1 / Torchcodec 0.17.0 — verified end-to-end on the Termux device (see §11's 2026-12-29 note). Only optional `numba`-dependent extras (and other apt-pinned packages) remain affected; install those in a 3.13 venv or Debian Proot if needed.
-
 ## 17. Pipeline Stages, Thresholds & Transient Audio (v6.14)
 
 - **Stages are named, not numbered.** The script defines a `STAGES` list (`setup`, `idempotency`, `model`, `sanitize`, `cfr`, `probe`, `inference`, `aggregate`, `eventogram`, `dashboard`, `summary`, `delta`, `render`) and prints `[n/N] Label` banners. The old phase numbers encoded history (there was no Phase 1, and the dashboard ran as "Phase 12" before 10 and 11); reordering a stage is now a one-line edit. Quote the stage *name* when reporting a broken run.
@@ -514,28 +323,7 @@ Tips & Environment Hacks:
 - **`audio_tag.py` (the repo-root symlink to this script) now runs.** See *Symlinks and aliases (v6.16.0)* above. The `ModuleNotFoundError: No module named 'utilities'` in the report was the whole story: `os.path.dirname(__file__)` is the *link's* directory, and `../utils` from the repo root is one level above the repo. Verified from the repo root, from `/tmp` via the alias, and on a 6-second clip: `python3 audio_tag.py --help` and a full run both work.
 - **Dashboard legend sorted alphabetically** (`casefold()`, so "air conditioning" files under A, with a stable tiebreak on the raw label). 527 traces in AudioSet index order made the legend a taxonomy wall; the screenshot that prompted this shows six columns of links with no findable order. Colour assignment follows the sorted order, so a class keeps one colour within a dashboard, and the Python-side sort keeps reruns byte-identical.
 - **Tested:** flat scan of a folder holding a file alias, an extension-less alias (`current -> rec001.wav`) and a linked directory; `--recursive` through a linked directory with a deliberate link loop (`media/loop -> ../batch`), which the visited-set stops; dedup of one target reached by three spellings; artefacts written as `alias_tone.wav_<ckpt>_audioset_tagging_cnn/` next to the alias; and an immediate rerun taking the `✅ Skipping …` path in 0.3 s.
-
-### December 2026 — v6.17.0: the master grid is the model's decision clock
-
-- **The change, in three lines.** `--ui_fps` became a `float` defaulting to **3.125**, and the pooling factor is snapped to a whole multiple of the model's own `interpolate_ratio` (read off the model object, 32 for `Cnn14_DecisionLevelMax`):
-
-  ```python
-  ratio = max(1, int(getattr(model, 'interpolate_ratio', 1)))
-  ui_downsample = max(1, round(inference_fps / ui_fps / ratio)) * ratio
-  effective_ui_fps = inference_fps / ui_downsample
-  ```
-
-  Net effect on the file: **13 insertions, 14 deletions** — one line shorter, as requested. `getattr(None, …, 1)` covers the skip-inference path, where no model is loaded and the rate is later restored from the HDF5 attribute.
-- **Why it was wrong before.** The old code derived the factor from the hop rate only (`100 / 5 = 20`), which is 1.6 model decisions per row. 20 does not divide 32, so every 5 Hz column was a max across a decision boundary: the *values* were real but their *timestamps* carried 200 ms of fake precision against a 320 ms model clock.
-- **Verified on a 12 s slice:** 38 rows for 12.16 s at 3.125 Hz, `stft_viz (513, 38)` and `framewise_output (38, 527)` 1:1 aligned, all five artifacts written, peak RSS 1,247 MB. Then the full 4-file batch — see §11 for the timings and the memory story, and §15.5 for what the stored grid now contains.
-- **Result on the 10 h 45 m file:** 121,083 rows instead of 193,774 (−37.5 %), HDF5 674 MB → 505 MB, 53.8 min wall (12.0x realtime), and **no OOM** — but at 5,499 MB peak and only ~190 MB of margin against `earlyoom`. It was a near miss, not a fix: the dashboard, not the PNG, is now the peak.
-- **Surprises worth remembering (all recorded, none fixed yet):**
-  - The dashboard HTML is **656 MB** — 1.3x the HDF5 — because 527 traces × 121,083 points is ~15x more than a browser canvas can use. §12 now carries the measured case for the 8,000-column visual cap (~42 MB).
-  - `peak RSS` and `swapped out` in the per-file report are process-wide high-water marks, so a 2-minute file prints the same 5,499 MB as the 10-hour one. Only the batch total is trustworthy.
-  - `Final analysis duration: 38746.56s` vs the file's 38,711.84 s: the last padded 3-minute chunk adds ~110 phantom rows (≈35 s, 0.09 %), and `timestamps` ends 0.8 s past the audio.
-  - Two files logged `[mp3float] Header missing / Error while decoding stream` during the Sanitary Gate and still completed: ffmpeg recovered, exit status 0, and the CBR transcode was valid. Non-fatal, but worth knowing it appears in a healthy run.
-- **Content sanity check** (not a bug, just what a quiet 10 h recording looks like): only **3.2 %** of rows have any class above 0.5 and 33.8 % above 0.05. `Speech` peaks at 0.859 and holds >0.5 for 3.1 % of rows (≈20 min); `Thunder`/`Rain` reach 0.78–0.82 but for ~0.1 % of rows — the §5 "wind / cable friction / handling noise" signature, not weather. 625 CSV events ≈ one per 62 s.
-- **Pending (tomorrow's work, in value order):** (1) visual cap for the dashboard; (2) per-file RSS/swap reporting; (3) trim the padded tail.
+board; (2) per-file RSS/swap reporting; (3) trim the padded tail.
 
 ## 18. Fresh sandbox / blocked network (measured 2026-12-29)
 
@@ -582,52 +370,6 @@ inspects the container and passes `weights_only=False` for a legacy pickle, so i
 behaves the same on every version — and the corollary is that on ≤ 2.15
 `weights_only=True` was never protecting you from a legacy file anyway.
 
-## 19. Guide v3.4.0 — field notes from an external cloud run (2026-12-29)
-
-An external cloud agent (one CPU core, restricted network, fresh eyes on the artifacts)
-ran the full pipeline on a 4-minute music clip after downloading the checkpoint via the
-GitHub-release mirror in §18. Reading its own output produced five guide fixes:
-
-- **Floor wording corrected (fact #1).** `csv_include_peak` (0.02) gates a *class* on its
-  file-wide peak, while blocks form at `csv_onset`/`csv_offset` (0.01). A listed class can
-  therefore export rows whose own peak sits between 0.01 and 0.02 — 11 of the clip's 83
-  rows did. The old "anything below never appears" conflated the two thresholds.
-- **Top-3-blocks warning moved beside the summary recipe**, not only in *Five facts*.
-- **0.30-summary expectation + off-ramp.** It kept 3 of 83 rows on the song (full-length
-  Music bed, one speech blip, one Singing block at 0.33); the guide now says a sparse 0.30
-  summary is normal on music/bed audio and points to forensic mode / HDF5.
-- **New bed-class recipe** (`full_event_log.h5` windowed mean of `Singing` etc.): a
-  sustained ~0.11 over minutes is real evidence and exposed the instrumental break even
-  though no frame reached 0.30.
-- **Snippet/path fixes.** HDF5 labels are plain display names (no index prefix), so the
-  old `split(', ', 1)[-1]` truncated comma-bearing names; the appendix's hard-coded
-  `~/Downloads/GitHub/...` paths became `<REPO>`.
-
-## 20. End-to-end test on the bundled R9 clip (2026-12-29)
-
-Ran the two media files shipped in `resources/` (`R9_ZSCveAHg_7s.wav` and
-`R9_ZSCveAHg_7s.mp3`) in one batch on a 4-thread AMD EPYC 7763 container.
-`peakperf -r 3` (Zen 3 AVX2, 4 threads) measured **201.6 ± 1.7 GFLOP/s**.
-
-- **Environment setup needed three fixes:** `matplotlib` and `pandas` were missing,
-  and the existing `torchaudio 2.11.1` / `torchcodec 1.0.0` wheels were CUDA-linked
-  (`libcudart.so.13` / `libnvrtc.so.13` missing) while torch was CPU-only. The §18
-  tip fixed it: `pip install -U torch torchaudio torchcodec --extra-index-url
-  https://download.pytorch.org/whl/cpu`; weights from the §18 mirror matched SHA-256.
-- **Bug found and fixed (v6.18.1):** output folders used `media_stem()` (extension
-  stripped), so the wav and mp3 shared `R9_ZSCveAHg_7s_<ckpt>_audioset_tagging_cnn/`.
-  The wav ran, then the mp3 was reported `✅ Skipping` in 0.3s — its artifacts
-  silently belonged to the wav. `output_dir_for()` now uses the full basename
-  including extension (`R9_ZSCveAHg_7s.wav_<ckpt>_audioset_tagging_cnn/`);
-  `media_stem()` remains for titles, video basenames and scratch names.
-- **Post-fix cold batch (all five artifacts):** wav 3.1 s wall, mp3 1.6 s wall, 4.8 s
-  loop total / 8.2 s process since exec, 7.96 s user + 1.70 s sys, 117 % CPU, peak
-  RSS 1,167,672 KB, 0 swaps. Immediate rerun: both `skipped` in 0.2 s each (0.5 s
-  total, 430 MB RSS).
-- **Artifacts verified:** 7.04 s → 22 rows at 3.125 Hz, `stft_viz (513, 22)`,
-  `framewise_output (22, 527)`; guide copied at v3.4.0; CSV 12–13 lines (includes a
-  0.0126-peak row — confirms the corrected floor wording in §19); HTML 4.7 MB.
-  Top class `Speech` peaks 0.83 (wav) / 0.84 (mp3).
 
 ## 21. Live microphone monitor (`pytorch/audioset_tagging_cnn_live.py`)
 
@@ -636,53 +378,3 @@ A small companion to the batch script for live sound-event graphs. It reuses
 3.125 Hz max-pooled decision clock, but writes no HDF5/PNG/Plotly/CSV/JSON
 artifacts.
 
-```bash
-# Microphone, no flags: termux-microphone-record on Termux, otherwise pw-record /
-# parec / arecord. Captures at the model's 32 kHz. It prints the graph URL;
-# open that in a browser yourself.
-python3 pytorch/audioset_tagging_cnn_live.py
-
-# WAV/PCM stream over a FIFO (preferred when you have a streaming recorder):
-mkfifo /tmp/mic.wav
-<streaming-recorder> /tmp/mic.wav &
-python3 pytorch/audioset_tagging_cnn_live.py --input /tmp/mic.wav
-
-# Termux fallback (segmented AAC via termux-microphone-record; tiny gaps).
-# Chosen automatically on Termux; force it only if detection guesses wrong:
-python3 pytorch/audioset_tagging_cnn_live.py --termux-mic
-
-# Replay any media file through the live pipeline at real time:
-python3 pytorch/audioset_tagging_cnn_live.py --replay resources/R9_ZSCveAHg_7s.wav
-```
-
-- **Inputs:** `--input` accepts a FIFO (WAV auto-detected, or raw PCM with
-  `--input-format`/`--input-rate`/`--input-channels`) or a growing WAV file;
-  `--cmd` pipes a command's stdout through the same decoder; `--termux-mic`
-  records 3 s segments with `termux-microphone-record -q`, waits for the MP4
-  `moov` atom to be finalised before ffmpeg decodes each one (not sample-
-  continuous), and retries a failed decode briefly.
-- **No source flag needed (2026-12-29):** the microphone picks itself —
-  `termux-microphone-record` on Termux (`$PREFIX` contains `com.termux`),
-  otherwise the first of `pw-record` (PipeWire), `parec` (PulseAudio),
-  `arecord` (ALSA). Capture defaults to the model's **32 kHz**, not the device's
-  48 kHz: the old default ran `torchaudio.functional.resample` on every window
-  for nothing. `--input-format auto` now treats a headerless stream as raw
-  `s16le`; before this, a raw `--cmd`/`--input` under the default format died
-  with `unsupported PCM format: auto`, because only `--termux-mic` ever fed it
-  raw bytes. Prefer `pw-record`: `parec` buffers ~64 KiB, so a
-  `timeout … | wc -c` probe reads as silence even when it works.
-- **Inference:** a 2.56 s rolling window (8 decisions) is resampled to 32 kHz
-  and run every 0.32 s. The engine max-pools each 32-frame block like the batch
-  script, withholds one trailing decision as future context, waits for the
-  first full window before emitting, and drops stale decisions when inference
-  is slower than real time. Segmented Termux bursts get a segment-sized lag
-  budget so their first decisions are drained instead of skipped. Output trails
-  live audio by ~0.6–1.0 s.
-- **Graph:** a tiny stdlib HTTP server (default `127.0.0.1:8787`, `/` canvas
-  page, `/updates` JSON polled at 4 Hz) shows the latest top classes plus a
-  scrolling heatmap of the last `--history` seconds. No external JS/Plotly or
-  matplotlib interactive window; you open the printed URL yourself.
-- **Exit codes:** capture/ffmpeg errors return 1; Ctrl+C stops cleanly.
-  Verified locally on the R9 replay (20 reliable interior decisions, matching
-  direct model rows), a WAV FIFO, a raw PCM FIFO, a growing WAV, and a
-  headless-Chrome check of `/updates` plus the live page DOM.

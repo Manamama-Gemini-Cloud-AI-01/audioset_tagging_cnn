@@ -1,6 +1,6 @@
 # AI Analysis Guide — audioset_tagging_cnn output folder
 
-**Version:** 3.4.0
+**Version:** 3.4.1
 
 Created by the `audioset_tagging_cnn` inference script; this guide is copied into each output folder beside the artifacts.
 
@@ -48,8 +48,7 @@ sound_class, start_time_seconds, end_time_seconds, duration_seconds, peak_probab
 Then add one or two lines of interpretation (phases, likely on-screen cause), and state the **baseline texture** first: the class with the longest `duration_seconds` rows spread across the file is the bed (e.g. "Speech" spanning minutes ⇒ talk-heavy, everything else is background). A row's `average_probability` near its peak = a sustained sound; far below = a spike.
 
 **If the 0.30 summary is too sparse** — only a few rows, or the important change is a background class getting stronger/weaker rather than a separate event — do not stop here; the answer is in *Forensic mode* (all CSV classes) or *Tracking a bed class over time* (HDF5).
-
-Real example: on a 4-minute song the 0.30 summary kept **3 of 83 rows** (a full-length Music bed, one 3 s blip, one Singing block at 0.33) and could not show the instrumental break. A 10 s mean of `Singing` from the HDF5 showed the sung sections and the dropout clearly, even though its per-frame values hovered around 0.11 — well below 0.30.
+ 
 
 ---
 
@@ -109,9 +108,7 @@ for start in np.arange(0, float(t[-1]) + BIN, BIN):
 
 How to read it:
 
-- **Sustained low beats isolated high.** The *Reading a peak number* table describes single frames/peaks. A single 0.11 frame is weak evidence; a stable 0.10–0.15 over minutes is real evidence that the class is present at low confidence. Look for *steps* in the windowed average, not single spikes.
-- **Read the bed's companions, not the bed itself.** `Music` may sit high across the whole file; the sections show up in `Singing`, instrument classes, or their difference. A drop from ~0.11 to ~0.00 in `Singing` marks an instrumental break even though nothing crossed 0.30.
-- **The same averaging works for a family of related classes** (e.g. all singing variants, or an instrument plus its parent) and for finding where a class becomes *absent*.
+- **Sustained low beats isolated high.** The *Reading a peak number* table describes single frames/peaks. A single 0.11 frame is weak evidence; a stable 0.10–0.15 over minutes is real evidence that the class is present at low confidence. Look for *steps* in the windowed average, not single spikes. 
 
 ---
 
