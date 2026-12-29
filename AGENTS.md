@@ -232,6 +232,16 @@ On Android/Termux (aarch64) with the `master` stable branch (CBR MP3 + HDF5 Visu
 - **Throughput:** ~3.2x real-time speed (1.5 hours of audio analyzed in ~26 minutes).
 - **RAM Footprint:** ~3.8 GB Peak RSS (Comfortably within 5.7 GB RAM limit).
 - **Stability:** CBR pre-encoding + HDF5 persistence eliminates decoder-drift and 'libmpg123' sync errors on long-form (1h+) media.
+- **Superseded 2026-12-29 (current torch 2.15 stack):** see the dated note below — the old 3.2x/3.8 GB numbers are from the 2026 wheels, before PyTorch's Termux build improved.
+
+### Termux current measurement (2026-12-29, same Android 11 device, kernel 4.14)
+
+The old section above and the Proot comparison below were written when the Termux wheel behaved very differently. On the current stack — **Torch 2.15.0, Torchaudio 2.11.1, Torchcodec 0.17.0, Python 3.14.6** — the same phone ran `audio_tag.py` on the 2 min 3 s m4a from `termux-microphone-record` (8 kHz mono AAC, 12.2 kb/s) through all five artifacts (HDF5, PNG, Plotly HTML, CSV, delta JSON; no video) with:
+
+- **Total: wall 66.4 s | since exec 86.0 s | cpu 106.3 s | peak RSS 2905 MB | ram free 2165 MB** (1.86x real-time for the artifact-heavy short-file pipeline; the short clip pays the CBR transcode/model-load overhead that long-file throughput hides).
+- **Proot Debian vs native Termux:** now only **~5–10% faster in Proot** (Debian's OpenMP setup is the remaining edge), not the ~2x gap measured earlier. The old Proot table/H1–H4 hypotheses below are kept as history from the older wheels; do not use them to predict current Termux performance or to justify avoiding native Termux.
+- **h5py warning:** HDF5 2.3.1 is loaded against an h5py built for 2.2.0 (`UserWarning`); non-fatal in this run.
+- **Native mic output:** `termux-microphone-record` defaults to 8 kHz mono AAC 12.2 kb/s and an unfinished MP4/M4A while recording (no `moov`/audio stream visible until finalised). For analysis pass `-r 48000 -b 192 -c 1`; for live capture use a WAV/PCM stream/FIFO (or the segmented fallback in `pytorch/audioset_tagging_cnn_live.py`).
 
 Measured 2026-11-21 on the 4-thread i5-5200U host (56-minute video, no video flags):
 
@@ -255,6 +265,8 @@ Measured 2026-12-07 on the same host, **v6.17.0** (3.125 Hz master grid), a whol
 
 
 
+**Historical (pre-2.15 wheels; superseded by the 2026-12-29 note above — current Proot edge is only ~5–10%):**
+
 More results, further to: `time python test_specs.py` tests: 
 
 | Category                  | Proot Debian (6.17 kernel) | Termux (4.14 Android kernel) | Ratio / Winner           |
@@ -269,6 +281,8 @@ More results, further to: `time python test_specs.py` tests:
 
 
 ### Detailed Rediscussion of Hypotheses (Now With Both Sides)
+
+**Update 2026-12-29:** With PyTorch 2.15.0 the native Termux build improved enough that the old ~2x Proot wall-time gap collapsed to ~5–10% (Debian's better OpenMP accounts for the remainder). The text below documents what the old wheels did and why; treat it as historical diagnosis, not current guidance.
 
 **H1 — BLAS / Threading Backend (Primary culprit)**
 
@@ -481,13 +495,12 @@ Tips & Environment Hacks:
 * If Torchcodec errors (e.g., 'libnvrtc.so.13 not found'), simply remove it:
   Run: pip uninstall torchcodec  (The script will safely fallback to FFmpeg)
 
-## 16. Termux Environment Incompatibility (July 2026)
+## 16. Termux Environment Incompatibility (July 2026; inference stack resolved by 2026-12)
 
-- **Issue:** The upgrade to Python 3.14.6 in Termux has created a dependency deadlock for the `audioset_tagging_cnn` inference stack.
+- **Issue (historical):** The upgrade to Python 3.14.6 in Termux created a dependency deadlock for older `numba`/`llvmlite` packages.
 - **Symptom:** `numba` fails with `ValueError: unknown attr 'captures(none)'` in `llvmlite` and C++ compilation failures (`undeclared identifier 'call_cfunc'`) in `numba/_dispatcher.cpp` during source builds.
-- **Root Cause:** Deep ABI incompatibility between the Termux-provided `apt` packages (which seem to be pinned to older CPython/LLVM APIs) and the CPython 3.14 interpreter.
-- **Current Status:** Incompatible. Even patching Numba from source (cloned git repo) to bypass version guards fails due to structural changes in the Python 3.14 C-API.
-- **Recommendation:** Use a `venv` with a supported Python version (3.13) or run within a Debian Proot environment to maintain binary compatibility.
+- **Root Cause:** Deep ABI incompatibility between the Termux-provided `apt` packages (pinned to older CPython/LLVM APIs) and the CPython 3.14 interpreter.
+- **Current Status (2026-12-29):** The **core `audioset_tagging_cnn` inference stack works on Python 3.14.6** with Torch 2.15.0 / Torchaudio 2.11.1 / Torchcodec 0.17.0 — verified end-to-end on the Termux device (see §11's 2026-12-29 note). Only optional `numba`-dependent extras (and other apt-pinned packages) remain affected; install those in a 3.13 venv or Debian Proot if needed.
 
 ## 17. Pipeline Stages, Thresholds & Transient Audio (v6.14)
 
@@ -615,3 +628,42 @@ Ran the two media files shipped in `resources/` (`R9_ZSCveAHg_7s.wav` and
   `framewise_output (22, 527)`; guide copied at v3.4.0; CSV 12–13 lines (includes a
   0.0126-peak row — confirms the corrected floor wording in §19); HTML 4.7 MB.
   Top class `Speech` peaks 0.83 (wav) / 0.84 (mp3).
+
+## 21. Live microphone monitor (`pytorch/audioset_tagging_cnn_live.py`)
+
+A small companion to the batch script for live sound-event graphs. It reuses
+`resolve_checkpoint()`, `load_model_cached()`, `config.labels` and the same
+3.125 Hz max-pooled decision clock, but writes no HDF5/PNG/Plotly/CSV/JSON
+artifacts.
+
+```bash
+# WAV/PCM stream over a FIFO (preferred; 48 kHz mono by default):
+mkfifo /tmp/mic.wav
+<streaming-recorder> /tmp/mic.wav &
+python3 pytorch/audioset_tagging_cnn_live.py --input /tmp/mic.wav --open
+
+# Termux fallback (segmented AAC via termux-microphone-record; tiny gaps):
+python3 pytorch/audioset_tagging_cnn_live.py --termux-mic --open
+
+# Replay any media file through the live pipeline at real time:
+python3 pytorch/audioset_tagging_cnn_live.py --replay resources/R9_ZSCveAHg_7s.wav
+```
+
+- **Inputs:** `--input` accepts a FIFO (WAV auto-detected, or raw PCM with
+  `--input-format`/`--input-rate`/`--input-channels`) or a growing WAV file;
+  `--cmd` pipes a command's stdout through the same decoder; `--termux-mic`
+  records 3 s segments with `termux-microphone-record -q` and decodes each one
+  with ffmpeg (not sample-continuous).
+- **Inference:** a 2.56 s rolling window (8 decisions) is resampled to 32 kHz
+  and run every 0.32 s. The engine max-pools each 32-frame block like the batch
+  script, withholds one trailing decision as future context, waits for the
+  first full window before emitting, and drops stale decisions when inference
+  is slower than real time. Output trails live audio by ~0.6–1.0 s.
+- **Graph:** a tiny stdlib HTTP server (default `127.0.0.1:8787`, `/` canvas
+  page, `/updates` JSON polled at 4 Hz) shows the latest top classes plus a
+  scrolling heatmap of the last `--history` seconds. No external JS/Plotly or
+  matplotlib interactive window; `--open` uses `termux-open-url`/`xdg-open`.
+- **Exit codes:** capture/ffmpeg errors return 1; Ctrl+C stops cleanly.
+  Verified locally on the R9 replay (20 reliable interior decisions, matching
+  direct model rows), a WAV FIFO, a raw PCM FIFO, a growing WAV, and a
+  headless-Chrome check of `/updates` plus the live page DOM.

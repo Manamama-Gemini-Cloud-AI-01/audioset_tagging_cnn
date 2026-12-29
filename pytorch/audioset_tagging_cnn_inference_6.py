@@ -2010,7 +2010,8 @@ def print_banner(input_hint):
     print(f"* Processing ratio: ~15s audio per 1s CPU time for long files with no viz;")
     print(f"  short tracks with every artifact (PNG+HTML+CSV+JSON) land near 5s per 1s CPU,")
     print(f"  because the per-file CBR transcode (~5s CPU) then dominates.")
-    print(f"* Platform Gap: works ~1.7x faster in Prooted Debian than in Termux (Eigen BLAS).")
+    print(f"* Platform Gap: current torch 2.15 builds run within ~5-10% Proot vs Termux")
+    print(f"  (older wheels showed ~1.7-2x; Debian's OpenMP accounts for the small edge).")
     print(f"* Batch runs report wall clock, CPU and peak RSS per file at the end.")
     print()
 
