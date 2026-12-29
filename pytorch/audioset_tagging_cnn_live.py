@@ -722,17 +722,16 @@ PAGE_HTML = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Live Sound Events</title>
 <style>
-  :root { color-scheme: dark; }
+  :root { color-scheme: light; }
   * { box-sizing: border-box; }
-  body { margin: 0; background: #0b1020; color: #e2e8f0;
+  body { margin: 0; background: #fff; color: #000;
          font: 14px/1.35 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
   header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px;
-           padding: 10px 14px; background: #111827; border-bottom: 1px solid #1f2937; }
-  h1 { font-size: 16px; margin: 0; font-weight: 650; letter-spacing: .2px; }
-  #clock { font-variant-numeric: tabular-nums; color: #93c5fd; font-weight: 600; }
-  #status { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: #374151; }
-  #status.ok { background: #14532d; color: #86efac; }
-  #status.bad { background: #7f1d1d; color: #fecaca; }
+           padding: 10px 14px; border-bottom: 1px solid #000; }
+  h1 { font-size: 16px; margin: 0; }
+  #clock { font-variant-numeric: tabular-nums; font-weight: 600; }
+  #status { font-size: 12px; padding: 2px 8px; border: 1px solid #000; }
+  #status.bad { background: #000; color: #fff; }
   main { padding: 10px 14px 16px; display: grid; gap: 10px; }
   #bars { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
           gap: 4px 12px; min-height: 26px; }
@@ -740,15 +739,14 @@ PAGE_HTML = r"""<!DOCTYPE html>
             gap: 2px 6px; align-items: center; }
   .barName { white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
              font-size: 12px; }
-  .barVal { text-align: right; font-variant-numeric: tabular-nums;
-            color: #94a3b8; font-size: 12px; }
-  .barTrack { grid-column: 1 / -1; height: 4px; border-radius: 2px;
-              background: #1e293b; overflow: hidden; }
-  .barFill { height: 100%; border-radius: 2px; transition: width .15s linear; }
+  .barVal { text-align: right; font-variant-numeric: tabular-nums; font-size: 12px; }
+  .barTrack { grid-column: 1 / -1; height: 4px; background: #ddd; }
+  .barFill { height: 100%; }
   canvas { width: 100%; height: clamp(250px, 46vh, 420px); display: block;
-           border-radius: 8px; border: 1px solid #1f2937; background: #0f172a; }
-  .hint { color: #64748b; font-size: 11px; margin: 0; }
+           border: 1px solid #000; }
+  .hint { font-size: 11px; margin: 0; }
 </style>
+
 </head>
 <body>
 <header>
@@ -773,6 +771,8 @@ let rows = [];              // {t, p: Array(527) ints 0..1000}
 let meta = {history: 60, topK: 10, hz: 3.125};
 let lastSeq = -1;
 
+//   return `hsl(${(i * 137.508) % 360} 72% 62%)`;
+
 function classColor(i) {
   return `hsl(${(i * 137.508) % 360} 72% 62%)`;
 }
@@ -784,6 +784,8 @@ const heatStops = [
   [0.68, [250, 204, 21]],
   [1.00, [239, 68, 68]],
 ];
+
+
 function heatColor(v) {
   v = Math.max(0, Math.min(1, v));
   for (let k = 1; k < heatStops.length; k++) {
@@ -797,6 +799,16 @@ function heatColor(v) {
   }
   return 'rgb(239,68,68)';
 }
+
+
+
+
+function heatColor_black_white(v) {   // 0 = white, 1 = black
+  const g = Math.round(255 * (1 - Math.max(0, Math.min(1, v))));
+  return `rgb(${g},${g},${g})`;
+}
+
+
 
 function fitText(text, maxW) {
   if (ctx.measureText(text).width <= maxW) return text;
