@@ -568,3 +568,24 @@ backwards-incompatible changes). `load_checkpoint()` in `pytorch/pytorch_utils.p
 inspects the container and passes `weights_only=False` for a legacy pickle, so it
 behaves the same on every version — and the corollary is that on ≤ 2.15
 `weights_only=True` was never protecting you from a legacy file anyway.
+
+## 19. Guide v3.4.0 — field notes from an external cloud run (2026-12-29)
+
+An external cloud agent (one CPU core, restricted network, fresh eyes on the artifacts)
+ran the full pipeline on a 4-minute music clip after downloading the checkpoint via the
+GitHub-release mirror in §18. Reading its own output produced five guide fixes:
+
+- **Floor wording corrected (fact #1).** `csv_include_peak` (0.02) gates a *class* on its
+  file-wide peak, while blocks form at `csv_onset`/`csv_offset` (0.01). A listed class can
+  therefore export rows whose own peak sits between 0.01 and 0.02 — 11 of the clip's 83
+  rows did. The old "anything below never appears" conflated the two thresholds.
+- **Top-3-blocks warning moved beside the summary recipe**, not only in *Five facts*.
+- **0.30-summary expectation + off-ramp.** It kept 3 of 83 rows on the song (full-length
+  Music bed, one speech blip, one Singing block at 0.33); the guide now says a sparse 0.30
+  summary is normal on music/bed audio and points to forensic mode / HDF5.
+- **New bed-class recipe** (`full_event_log.h5` windowed mean of `Singing` etc.): a
+  sustained ~0.11 over minutes is real evidence and exposed the instrumental break even
+  though no frame reached 0.30.
+- **Snippet/path fixes.** HDF5 labels are plain display names (no index prefix), so the
+  old `split(', ', 1)[-1]` truncated comma-bearing names; the appendix's hard-coded
+  `~/Downloads/GitHub/...` paths became `<REPO>`.

@@ -1,9 +1,8 @@
 # AI Analysis Guide — audioset_tagging_cnn output folder
 
-**Version:** 3.3.0
+**Version:** 3.4.0
 
-
-These have been created by scripts at `~/Downloads/GitHub/audioset_tagging_cnn`  (not so important here, do not read these). 
+Created by the `audioset_tagging_cnn` inference script; this guide is copied into each output folder beside the artifacts.
 
 ---
 
@@ -11,7 +10,7 @@ These have been created by scripts at `~/Downloads/GitHub/audioset_tagging_cnn` 
 
 | File                                               | What it is                                                         | Use it?                                       |
 | -------------------------------------------------- | ------------------------------------------------------------------ | --------------------------------------------- |
-| `summary_events.csv`                               | Timestamped sound events above a 0.02 peak floor.                  | **Read first.**                               |
+| `summary_events.csv`                               | Timestamped blocks for classes peaking ≥ 0.02 (top 3 blocks per class). | **Read first.**                               |
 | `detailed_events_delta_ai_attention_friendly.json` | Per-class events (no 3-cap) + attack/decay traces, RLE-compressed. | Every occurrence of one class; metaphor test. |
 | `full_event_log.h5`                                | Raw probability matrix, `(frames × 527)` classes.                  | Source file.                  |
 | `interactive_dashboard.html`                       | Self-contained Plotly view of all 527 classes.                     | Visual, for User.                              |
@@ -24,6 +23,12 @@ The `.h5` is the complete forensic record: `framewise_output`, `labels`, `timest
 
 
 ## Summary mode — "Timeline of confident events" (peak ≥ 0.30)
+
+**Read this before the recipe:**
+
+- **Only the top 3 blocks per class are in the CSV.** A class showing 3 rows may have had 30. Never read row count as an occurrence count, and never compare classes by row count. (Full detail: *Five facts* #3.)
+- **The CSV's gate is per class, not per row.** A class is listed if its file-wide peak reaches 0.02; its blocks may peak lower (they form at 0.01). A class whose overall peak stays below 0.02 never appears.
+- **The ≥ 0.30 summary is a high-confidence slice, not "the events".** It is usually a small minority of the CSV, and on music- or bed-dominated audio it can collapse to a handful of rows. That is the filter working, not an empty file — if it happens, go to *Forensic mode* or *Tracking a bed class over time*, not to a lower threshold.
 
 **Input:** `summary_events.csv`. Columns:
 
@@ -41,6 +46,10 @@ sound_class, start_time_seconds, end_time_seconds, duration_seconds, peak_probab
 `0.30` is the working "confident" line for `Cnn14_DecisionLevelMax`. Call the result a *0.30 summary* — do not present it as "the events".
 
 Then add one or two lines of interpretation (phases, likely on-screen cause), and state the **baseline texture** first: the class with the longest `duration_seconds` rows spread across the file is the bed (e.g. "Speech" spanning minutes ⇒ talk-heavy, everything else is background). A row's `average_probability` near its peak = a sustained sound; far below = a spike.
+
+**If the 0.30 summary is too sparse** — only a few rows, or the important change is a background class getting stronger/weaker rather than a separate event — do not stop here; the answer is in *Forensic mode* (all CSV classes) or *Tracking a bed class over time* (HDF5).
+
+Real example: on a 4-minute song the 0.30 summary kept **3 of 83 rows** (a full-length Music bed, one 3 s blip, one Singing block at 0.33) and could not show the instrumental break. A 10 s mean of `Singing` from the HDF5 showed the sung sections and the dropout clearly, even though its per-frame values hovered around 0.11 — well below 0.30.
 
 ---
 
@@ -75,14 +84,41 @@ Two cautions:
 - **Do not split this CSV with `awk -F,` or `cut -d,`.** Many class names contain commas (`"Chicken, rooster"`, `"Outside, urban or manmade"`), so those fields are quoted and column tools misread the file. Use the `csv` module.
 - A 3+ class cluster is *not* proof of 3+ sounds. Low-peak families are frequently one loud transient spraying near-synonyms.
 
+---
 
+## Tracking a bed class over time (music, speech, ambient)
+
+Some classes are *beds*: they run through most of the file, so the peak-ranked CSV gives them one long row and hides their changes. A continuous class cannot show "vocals stopping" in a block list — the interesting movement is in its *level over time*, usually below the 0.30 summary line.
+
+The raw grid has no floor. Average one class over fixed time windows (e.g. 10 s) and read the curve:
+
+```python
+import h5py, numpy as np
+f = h5py.File('full_event_log.h5', 'r')
+labels = [s.decode() for s in f['labels'][:]]   # plain display names
+X = f['framewise_output'][:]                    # (frames, 527)
+t = f['timestamps'][:]                          # seconds per frame
+i = labels.index('Singing')                     # or 'Music', 'Speech', ...
+BIN = 10                                        # seconds per output row
+for start in np.arange(0, float(t[-1]) + BIN, BIN):
+    m = (t >= start) & (t < start + BIN)
+    if m.any():
+        avg = float(X[m, i].mean())
+        print(f"{int(start//60):02d}:{int(start%60):02d}  {avg:.2f}  {'#' * int(avg * 40)}")
+```
+
+How to read it:
+
+- **Sustained low beats isolated high.** The *Reading a peak number* table describes single frames/peaks. A single 0.11 frame is weak evidence; a stable 0.10–0.15 over minutes is real evidence that the class is present at low confidence. Look for *steps* in the windowed average, not single spikes.
+- **Read the bed's companions, not the bed itself.** `Music` may sit high across the whole file; the sections show up in `Singing`, instrument classes, or their difference. A drop from ~0.11 to ~0.00 in `Singing` marks an instrumental break even though nothing crossed 0.30.
+- **The same averaging works for a family of related classes** (e.g. all singing variants, or an instrument plus its parent) and for finding where a class becomes *absent*.
 
 ---
 
 ## Five facts about the data you must know
 
-1. **The CSV's inclusion floor is a peak of 0.02.** Anything below never appears, even if it truly occurred. The CSV maps *prominent* sounds, not a full census.
-2. **Blocks** are cut at onset/offset `0.01` with a **0.5 s minimum duration**, and are labelled by the block's *peak*. A steady 20-minute drone is a single row.
+1. **The CSV's inclusion gate is a class-wide peak of 0.02.** A class is listed if its peak *anywhere in the file* reaches 0.02; its blocks are cut at 0.01, so an individual row can carry a `peak_probability` between 0.01 and 0.02. A class whose overall peak stays below 0.02 never appears, even if it truly occurred. The CSV maps *prominent* sounds, not a full census.
+2. **Blocks** are cut at onset/offset `0.01` with a **0.5 s minimum duration**, and are labelled by the block's *peak*. A steady 20-minute drone is a single row — use windowed averages (*Tracking a bed class over time*) if its level changes matter.
 3. **Only the top 3 blocks per class are exported.** A class showing 3 rows may have had 30. **Never read a row count as an occurrence count, and never compare classes by row count.** Rank by `peak_probability`. A class with three rows is not a class that occurred three times, and a stretch of time with no row for a class is not a stretch where that class was silent.
 4. **Times are absolute** seconds from the start of the media (leading silence included).
 5. **The delta JSON has the opposite trade-off.** It carries **every** block of a class above 0.05 (no 3-cap — an order of magnitude or two more events per class than the CSV's three, but spread over noticeably fewer classes) and without `average_probability`. So: *CSV = wide but shallow, JSON = deep but narrow.*
@@ -98,7 +134,7 @@ Two cautions:
 | 0.10 – 0.30 | Plausible — texture or a hint; verify before asserting.                     |
 | < 0.10      | Usually noise, metaphor, or mic handling. Do not build a claim on it alone. |
 
-A peak is model *confidence*, not loudness: a quiet clean event can outrank a loud ambiguous one.
+A peak is model *confidence*, not loudness: a quiet clean event can outrank a loud ambiguous one. It also describes one moment: the same low value repeated across minutes is stronger evidence than its band suggests — see *Tracking a bed class over time*.
 
 ---
 
@@ -123,7 +159,7 @@ Each step costs more than the last — stop at the first one that answers the qu
    ```python
    import h5py
    f = h5py.File('full_event_log.h5', 'r')
-   labels = [s.decode().split(', ', 1)[-1] for s in f['labels'][:]]
+   labels = [s.decode() for s in f['labels'][:]]   # full display name, commas included
    X = f['framewise_output'][:]        # (frames, 527)
    i = labels.index('Explosion')
    print(X[:, i].max())                # peak for that class over the whole file
@@ -151,10 +187,10 @@ You can run shapash too on it.
 The server explains a chosen class by the other classes that co-occur with it — its "Acoustic DNA", literal or metaphorical. The terminal-first version, when the repo is present:
 
 ```bash
-python3 ~/Downloads/GitHub/audioset_tagging_cnn/scripts/Shapash_visualization/launch_correlations_dashboard.py <PATH_TO_H5> --target "<SOUND_CLASS>"
+python3 <REPO>/scripts/Shapash_visualization/launch_correlations_dashboard.py <PATH_TO_H5> --target "<SOUND_CLASS>"
 ```
 
-Server numbers are Shapley *contributions* (roughly 10% of the CSV's probabilities) — calibrate with `max` and never compare them directly to CSV peaks. Full detail: `~/Downloads/GitHub/audioset_tagging_cnn/docs/acoustic_dna_terminal_protocol.md`.
+`<REPO>` is your checkout of `audioset_tagging_cnn`. Server numbers are Shapley *contributions* (roughly 10% of the CSV's probabilities) — calibrate with `max` and never compare them directly to CSV peaks. Full detail: `<REPO>/docs/acoustic_dna_terminal_protocol.md`.
 
 ---
 
