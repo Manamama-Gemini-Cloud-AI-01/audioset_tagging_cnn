@@ -12,13 +12,19 @@ Inputs
                  a growing WAV file; the format is auto-detected from its RIFF
                  header unless --input-format says otherwise.
 * --cmd "CMD"    Run a command whose stdout is a WAV or raw PCM stream.
-* --termux-mic   Fallback for Termux: loops short termux-microphone-record
-                 segments and decodes them with ffmpeg. This is not sample-
-                 continuous (tiny gaps at segment boundaries) and adds one
-                 segment of latency; prefer a WAV FIFO if you have one.
+* --termux-mic   Termux only: loops short termux-microphone-record segments and
+                 decodes them with ffmpeg. This is not sample-continuous (tiny
+                 gaps at segment boundaries) and adds one segment of latency;
+                 prefer a WAV FIFO if you have one. Chosen automatically on
+                 Termux, so you rarely pass it.
 * --replay FILE  Decode any media file with ffmpeg and feed it through the
                  exact same live pipeline at real-time speed (for testing or
                  demoing without a microphone).
+
+With no source flag at all, the microphone is chosen for you: Termux uses
+termux-microphone-record; other Linux boxes use pw-record (PipeWire), parec
+(PulseAudio) or arecord (ALSA), whichever exists. Capture runs at the model's
+own rate (32 kHz) unless --input-rate says otherwise, so nothing is resampled.
 
 Output
 ------
@@ -26,16 +32,17 @@ A tiny HTTP server (default http://127.0.0.1:8787/) serves a canvas page with
 the current top events and a scrolling eventogram over the last --history
 seconds. No external JS library is loaded; the browser polls /updates.
 
+Live microphone, no flags needed (Termux mic, or PipeWire/PulseAudio/ALSA here).
+The graph is served at the URL it prints; open that in any browser (or not):
+  python3 pytorch/audioset_tagging_cnn_live.py
+
 Example WAV-over-FIFO mic (if you have a PCM/WAV streaming recorder):
   mkfifo /tmp/mic.wav
-  my-wav-recorder /tmp/mic.wav &          # writes 48 kHz mono PCM WAV
-  python3 pytorch/audioset_tagging_cnn_live.py --input /tmp/mic.wav --open
-
-Termux fallback (segmented; prefer a WAV FIFO if available):
-  python3 pytorch/audioset_tagging_cnn_live.py --termux-mic --open
+  my-wav-recorder /tmp/mic.wav &          # writes 32 kHz mono PCM WAV
+  python3 pytorch/audioset_tagging_cnn_live.py --input /tmp/mic.wav
 
 Quick check with a file:
-  python3 pytorch/audioset_tagging_cnn_live.py --replay resources/R9_ZSCveAHg_7s.wav --open
+  python3 pytorch/audioset_tagging_cnn_live.py --replay resources/R9_ZSCveAHg_7s.wav
 """
 
 import argparse
@@ -323,8 +330,14 @@ def _feed_pcm(f, args, ring, stop, done, cfg, pending=b'', follow=False):
 
 
 def _raw_cfg_from_args(args, sample_format=None):
-    return _pcm_cfg(sample_format or args.input_format,
-                    args.input_channels, args.input_rate)
+    # 'auto' means "no RIFF header, therefore raw PCM". Assume signed 16-bit LE,
+    # which is what the pw-record/parec/arecord commands and the ffmpeg
+    # fallbacks emit; without this, a raw stream under --input-format auto (the
+    # default) died on "unsupported PCM format: auto".
+    fmt = sample_format or args.input_format
+    if fmt == 'auto':
+        fmt = 's16le'
+    return _pcm_cfg(fmt, args.input_channels, args.input_rate)
 
 
 def _capture_stream(f, args, ring, stop, done, follow=False):
@@ -1028,23 +1041,44 @@ def start_server(host, port, hub):
     return server, thread
 
 
-def open_browser(url, quiet=False):
-    opener = shutil.which('termux-open-url') or shutil.which('xdg-open') or shutil.which('open')
-    if not opener:
-        if not quiet:
-            print(f"Open {url} in a browser (no opener command found).", flush=True)
-        return
-    try:
-        subprocess.Popen([opener, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError:
-        if not quiet:
-            print(f"Open {url} in a browser.", flush=True)
-
-
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
-DEFAULT_INPUT_RATE = 48000
+# Capture at the model's own rate. The model is 32 kHz, so capturing at the
+# device's combined 48 kHz only made torchaudio resample every window back down.
+DEFAULT_INPUT_RATE = 32000
+
+
+def _is_termux():
+    """True when running under Termux (its mic is termux-microphone-record)."""
+    return 'com.termux' in os.environ.get('PREFIX', '')
+
+
+def _linux_capture_command(rate, channels):
+    """First available live-capture command on a Linux desktop, or None.
+
+    Ordered by how modern the audio server is: PipeWire, then PulseAudio, then
+    bare ALSA. All three write raw PCM to stdout, which is what the 'auto' input
+    format assumes for a stream that does not start with a RIFF header.
+    """
+    if shutil.which('pw-record'):
+        return f'pw-record --raw --format s16 --rate {rate} --channels {channels} -'
+    if shutil.which('parec'):
+        return f'parec --format=s16le --rate={rate} --channels={channels}'
+    if shutil.which('arecord'):
+        return f'arecord -q -f S16_LE -r {rate} -c {channels} -t raw -'
+    return None
+
+
+def pick_default_source(args):
+    """(kind, value) for the microphone when no source flag was given, else None.
+
+    kind is 'termux' (use the segmented fallback) or 'cmd' (a shell command).
+    """
+    if _is_termux() and shutil.which('termux-microphone-record'):
+        return ('termux', None)
+    cmd = _linux_capture_command(args.input_rate, args.input_channels)
+    return ('cmd', cmd) if cmd else None
 
 
 def build_parser():
@@ -1059,13 +1093,15 @@ def build_parser():
     src.add_argument('--replay', metavar='FILE',
                      help='Replay any media file through the live pipeline (ffmpeg).')
     src.add_argument('--termux-mic', action='store_true',
-                     help='Fallback: loop termux-microphone-record segments (has gaps).')
+                     help='Loop termux-microphone-record segments (chosen automatically '
+                          'on Termux; has small gaps and one segment of latency).')
 
     p.add_argument('--input-format', default='auto',
                    choices=['auto', 'wav', 'u8', 's16le', 's24le', 's32le', 'f32le', 'f64le'],
                    help='Format of --input/--cmd (auto detects RIFF/WAVE, else raw PCM).')
     p.add_argument('--input-rate', type=int, default=DEFAULT_INPUT_RATE,
-                   help='Capture sample rate in Hz (raw PCM, or termux mic/ffmpeg output).')
+                   help='Capture sample rate in Hz; 32000 is the model rate, so the '
+                        'default needs no resampling (raw PCM, termux mic or ffmpeg).')
     p.add_argument('--input-channels', type=int, default=1,
                    help='Channel count for raw PCM streams (WAV carries its own).')
     p.add_argument('--speed', type=float, default=1.0,
@@ -1086,8 +1122,6 @@ def build_parser():
 
     p.add_argument('--host', default='127.0.0.1', help='HTTP bind address.')
     p.add_argument('--port', type=int, default=8787, help='HTTP port (0 = ephemeral).')
-    p.add_argument('--open', action='store_true',
-                   help='Open the graph in the browser (termux-open-url/xdg-open).')
     p.add_argument('--segment-seconds', type=float, default=3.0,
                    help='Segment length for the --termux-mic fallback.')
     p.add_argument('-q', '--quiet', action='store_true',
@@ -1112,8 +1146,18 @@ def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
     if not any((args.input, args.cmd, args.replay, args.termux_mic)):
-        parser.print_help()
-        return 2
+        source = pick_default_source(args)
+        if source is None:
+            parser.print_help()
+            print("\nNo microphone backend found: install PipeWire (pw-record), "
+                  "PulseAudio (parec) or ALSA (arecord), or pass --input/--cmd.",
+                  flush=True)
+            return 2
+        kind, value = source
+        if kind == 'termux':
+            args.termux_mic = True
+        else:
+            args.cmd = value
     if args.duration < 0:
         parser.error('--duration must be >= 0')
     if args.window <= 0 or args.step <= 0 or args.edge < 0:
@@ -1160,8 +1204,6 @@ def main(argv=None):
         url = f"http://127.0.0.1:{port}/"
     if not args.quiet:
         print(f"Live graph: {url}", flush=True)
-    if args.open:
-        open_browser(url, args.quiet)
 
     stop = threading.Event()
     done = _CaptureDone()

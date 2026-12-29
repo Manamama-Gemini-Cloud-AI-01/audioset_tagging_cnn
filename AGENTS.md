@@ -637,13 +637,19 @@ A small companion to the batch script for live sound-event graphs. It reuses
 artifacts.
 
 ```bash
-# WAV/PCM stream over a FIFO (preferred; 48 kHz mono by default):
+# Microphone, no flags: termux-microphone-record on Termux, otherwise pw-record /
+# parec / arecord. Captures at the model's 32 kHz. It prints the graph URL;
+# open that in a browser yourself.
+python3 pytorch/audioset_tagging_cnn_live.py
+
+# WAV/PCM stream over a FIFO (preferred when you have a streaming recorder):
 mkfifo /tmp/mic.wav
 <streaming-recorder> /tmp/mic.wav &
-python3 pytorch/audioset_tagging_cnn_live.py --input /tmp/mic.wav --open
+python3 pytorch/audioset_tagging_cnn_live.py --input /tmp/mic.wav
 
-# Termux fallback (segmented AAC via termux-microphone-record; tiny gaps):
-python3 pytorch/audioset_tagging_cnn_live.py --termux-mic --open
+# Termux fallback (segmented AAC via termux-microphone-record; tiny gaps).
+# Chosen automatically on Termux; force it only if detection guesses wrong:
+python3 pytorch/audioset_tagging_cnn_live.py --termux-mic
 
 # Replay any media file through the live pipeline at real time:
 python3 pytorch/audioset_tagging_cnn_live.py --replay resources/R9_ZSCveAHg_7s.wav
@@ -655,6 +661,16 @@ python3 pytorch/audioset_tagging_cnn_live.py --replay resources/R9_ZSCveAHg_7s.w
   records 3 s segments with `termux-microphone-record -q`, waits for the MP4
   `moov` atom to be finalised before ffmpeg decodes each one (not sample-
   continuous), and retries a failed decode briefly.
+- **No source flag needed (2026-12-29):** the microphone picks itself —
+  `termux-microphone-record` on Termux (`$PREFIX` contains `com.termux`),
+  otherwise the first of `pw-record` (PipeWire), `parec` (PulseAudio),
+  `arecord` (ALSA). Capture defaults to the model's **32 kHz**, not the device's
+  48 kHz: the old default ran `torchaudio.functional.resample` on every window
+  for nothing. `--input-format auto` now treats a headerless stream as raw
+  `s16le`; before this, a raw `--cmd`/`--input` under the default format died
+  with `unsupported PCM format: auto`, because only `--termux-mic` ever fed it
+  raw bytes. Prefer `pw-record`: `parec` buffers ~64 KiB, so a
+  `timeout … | wc -c` probe reads as silence even when it works.
 - **Inference:** a 2.56 s rolling window (8 decisions) is resampled to 32 kHz
   and run every 0.32 s. The engine max-pools each 32-frame block like the batch
   script, withholds one trailing decision as future context, waits for the
@@ -665,7 +681,7 @@ python3 pytorch/audioset_tagging_cnn_live.py --replay resources/R9_ZSCveAHg_7s.w
 - **Graph:** a tiny stdlib HTTP server (default `127.0.0.1:8787`, `/` canvas
   page, `/updates` JSON polled at 4 Hz) shows the latest top classes plus a
   scrolling heatmap of the last `--history` seconds. No external JS/Plotly or
-  matplotlib interactive window; `--open` uses `termux-open-url`/`xdg-open`.
+  matplotlib interactive window; you open the printed URL yourself.
 - **Exit codes:** capture/ffmpeg errors return 1; Ctrl+C stops cleanly.
   Verified locally on the R9 replay (20 reliable interior decisions, matching
   direct model rows), a WAV FIFO, a raw PCM FIFO, a growing WAV, and a
