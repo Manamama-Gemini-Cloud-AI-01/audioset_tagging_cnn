@@ -652,13 +652,16 @@ python3 pytorch/audioset_tagging_cnn_live.py --replay resources/R9_ZSCveAHg_7s.w
 - **Inputs:** `--input` accepts a FIFO (WAV auto-detected, or raw PCM with
   `--input-format`/`--input-rate`/`--input-channels`) or a growing WAV file;
   `--cmd` pipes a command's stdout through the same decoder; `--termux-mic`
-  records 3 s segments with `termux-microphone-record -q` and decodes each one
-  with ffmpeg (not sample-continuous).
+  records 3 s segments with `termux-microphone-record -q`, waits for the MP4
+  `moov` atom to be finalised before ffmpeg decodes each one (not sample-
+  continuous), and retries a failed decode briefly.
 - **Inference:** a 2.56 s rolling window (8 decisions) is resampled to 32 kHz
   and run every 0.32 s. The engine max-pools each 32-frame block like the batch
   script, withholds one trailing decision as future context, waits for the
   first full window before emitting, and drops stale decisions when inference
-  is slower than real time. Output trails live audio by ~0.6–1.0 s.
+  is slower than real time. Segmented Termux bursts get a segment-sized lag
+  budget so their first decisions are drained instead of skipped. Output trails
+  live audio by ~0.6–1.0 s.
 - **Graph:** a tiny stdlib HTTP server (default `127.0.0.1:8787`, `/` canvas
   page, `/updates` JSON polled at 4 Hz) shows the latest top classes plus a
   scrolling heatmap of the last `--history` seconds. No external JS/Plotly or

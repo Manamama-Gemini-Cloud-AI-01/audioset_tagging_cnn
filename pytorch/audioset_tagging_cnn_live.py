@@ -452,6 +452,47 @@ def capture_replay(path, args, ring, stop, done):
         done.set()
 
 
+def _mp4_has_moov(path):
+    """True once the M4A/MP4 has a complete top-level moov box (finalised)."""
+    try:
+        with open(path, 'rb') as f:
+            size = os.fstat(f.fileno()).st_size
+            pos = 0
+            while pos + 8 <= size:
+                f.seek(pos)
+                hdr = f.read(8)
+                if len(hdr) < 8:
+                    return False
+                box_size = int.from_bytes(hdr[:4], 'big')
+                box_type = hdr[4:8]
+                header = 8
+                if box_size == 1:
+                    ext = f.read(8)
+                    if len(ext) < 8:
+                        return False
+                    box_size = int.from_bytes(ext, 'big')
+                    header = 16
+                elif box_size == 0:
+                    return False
+                if box_size < header or pos + box_size > size:
+                    return False
+                if box_type == b'moov':
+                    return True
+                pos += box_size
+            return False
+    except OSError:
+        return False
+
+
+def _wait_for_moov(path, timeout=3.0):
+    deadline = time.monotonic() + timeout
+    while not _mp4_has_moov(path):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
 def capture_termux_mic(args, ring, stop, done):
     exe = shutil.which('termux-microphone-record')
     if not exe:
@@ -513,21 +554,19 @@ def capture_termux_mic(args, ring, stop, done):
                 break
             subprocess.run([exe, '-q'], stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL)
-            # Give Android a moment to finalise the M4A (moov is written last).
-            prev = -1
-            for _ in range(40):
-                try:
-                    sz = os.path.getsize(seg_path)
-                except OSError:
-                    sz = -1
-                if sz > 0 and sz == prev:
+            # MediaRecorder writes the moov atom only when stopping finishes;
+            # -q can return and the file size can pause before that write, so
+            # wait for moov itself instead of trusting a stable size.
+            _wait_for_moov(seg_path, 3.0)
+            dec = None
+            for _ in range(3):
+                dec = subprocess.run(
+                    ['ffmpeg', '-v', 'error', '-nostdin', '-i', seg_path,
+                     '-ac', '1', '-ar', str(args.input_rate), '-f', 'f32le', '-'],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                if dec.returncode == 0 and dec.stdout:
                     break
-                prev = sz
-                time.sleep(0.05)
-            dec = subprocess.run(
-                ['ffmpeg', '-v', 'error', '-nostdin', '-i', seg_path,
-                 '-ac', '1', '-ar', str(args.input_rate), '-f', 'f32le', '-'],
-                stdout=subprocess.PIPE)
+                time.sleep(0.1)
             if dec.returncode == 0 and dec.stdout:
                 arr = np.frombuffer(dec.stdout, dtype='<f4').astype(np.float32)
                 if frame_limit is not None:
@@ -539,8 +578,11 @@ def capture_termux_mic(args, ring, stop, done):
                     if frame_limit is not None and written >= frame_limit:
                         break
             elif not args.quiet:
-                print(f"Warning: empty mic segment {seg_path} (ffmpeg exit {dec.returncode})",
-                      flush=True)
+                err = dec.stderr.decode('utf-8', 'replace').strip().splitlines()
+                detail = f": {err[-1]}" if err else ''
+                print(f"Warning: skipping empty mic segment "
+                      f"{os.path.basename(seg_path)} "
+                      f"(ffmpeg exit {dec.returncode}{detail})", flush=True)
             try:
                 os.remove(seg_path)
             except OSError:
@@ -578,6 +620,11 @@ def run_engine(args, model, device, ring, hub, stop, done):
 
     next_decision = 0
     last_run = None
+    # Segmented Termux capture delivers a whole segment at once; allow that
+    # burst to be drained from the ring instead of dropping its first rows.
+    max_lag_seg = win_seg
+    if getattr(args, 'termux_mic', False):
+        max_lag_seg += int(np.ceil(args.segment_seconds / decision_sec))
 
     def infer_window(avail_dec, emit_from, emit_to):
         start_dec = avail_dec - win_seg
@@ -616,8 +663,8 @@ def run_engine(args, model, device, ring, hub, stop, done):
 
     while not stop.is_set():
         avail = ring.total // dec_samples_in
-        target = avail - 1 - edge_seg
-        if avail >= win_seg and target >= next_decision:
+        latest = avail - 1 - edge_seg
+        if avail >= win_seg and latest >= next_decision:
             now = time.monotonic()
             if last_run is not None:
                 wait = last_run + args.step - now
@@ -625,19 +672,23 @@ def run_engine(args, model, device, ring, hub, stop, done):
                     if stop.wait(wait):
                         break
                     continue
-            start_dec = avail - win_seg
-            if next_decision < start_dec:
+            oldest_sample = max(0, ring.total - ring.cap)
+            oldest_dec = (oldest_sample + dec_samples_in - 1) // dec_samples_in
+            floor_dec = max(oldest_dec, avail - max_lag_seg)
+            if next_decision < floor_dec:
                 if not args.quiet:
                     print(f"Note: inference is behind; skipping "
-                          f"{start_dec - next_decision} expired decision(s).",
+                          f"{floor_dec - next_decision} expired decision(s).",
                           flush=True)
-                next_decision = start_dec
-            rows = infer_window(avail, next_decision, target)
+                next_decision = floor_dec
+            end = min(avail, next_decision + win_seg)
+            emit_to = end - 1 - edge_seg
+            rows = infer_window(end, next_decision, emit_to)
             if rows is None:
                 stop.wait(0.02)
                 continue
             emit_rows(rows)
-            next_decision = target + 1
+            next_decision = emit_to + 1
             last_run = time.monotonic()
             continue
         if done.is_set():
@@ -1093,7 +1144,10 @@ def main(argv=None):
     ratio = max(1, int(getattr(model, 'interpolate_ratio', 32)))
     decision_sec = ratio * args.hop_size / float(args.sample_rate)
     decision_hz = 1.0 / decision_sec
-    window_sec = max(1, int(round(args.window / decision_sec))) * decision_sec
+    win_seg = max(1, int(round(args.window / decision_sec)))
+    if int(round(args.edge / decision_sec)) >= win_seg:
+        parser.error('--edge must be smaller than --window')
+    window_sec = win_seg * decision_sec
     ring_seconds = window_sec + 1.5
     ring = AudioRing(int(np.ceil(ring_seconds * args.input_rate)) + 4 * args.input_rate,
                      args.input_rate)
