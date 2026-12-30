@@ -811,49 +811,36 @@ function classColor(i) {
   return `hsl(${(i * 137.508) % 360} 72% ${lightness})`;
 }
 
-// Sequential multi-hue ramps with monotonic luminance (ColorBrewer YlOrRd):
-// light theme runs white -> yellow -> orange -> dark maroon (darkens on white
-// paper/eInk); dark theme is the reversed ramp anchored at pure black, so it
-// brightens from black -> maroon -> orange -> pale yellow on the black page.
-const heatStopsLight = [
-  [0.000, [255, 255, 255]],
-  [0.111, [255, 255, 204]],
-  [0.222, [255, 237, 160]],
-  [0.333, [254, 217, 118]],
-  [0.444, [254, 178, 76]],
-  [0.556, [253, 141, 60]],
-  [0.667, [252, 78, 42]],
-  [0.778, [227, 26, 28]],
-  [0.889, [189, 0, 38]],
-  [1.000, [128, 0, 38]],
-];
-
-const heatStopsDark = [
+// One symmetric thermal ("hot") ramp with strictly monotonic luminance:
+// black -> red -> yellow -> white, full black/white endpoints. Dark theme
+// runs it forward (black=0 ... white=1); light theme runs it reversed
+// (white=0 ... black=1) so zero signal matches the page and full scale is
+// the opposite extreme, while eInk still gets a monotonic white->black scale.
+const heatStops = [
   [0.000, [0, 0, 0]],
-  [0.111, [128, 0, 38]],
-  [0.222, [189, 0, 38]],
-  [0.333, [227, 26, 28]],
-  [0.444, [252, 78, 42]],
-  [0.556, [253, 141, 60]],
-  [0.667, [254, 178, 76]],
-  [0.778, [254, 217, 118]],
-  [0.889, [255, 237, 160]],
-  [1.000, [255, 255, 204]],
+  [0.125, [85, 0, 0]],
+  [0.250, [170, 0, 0]],
+  [0.375, [255, 0, 0]],
+  [0.500, [255, 85, 0]],
+  [0.625, [255, 170, 0]],
+  [0.750, [255, 255, 0]],
+  [0.875, [255, 255, 128]],
+  [1.000, [255, 255, 255]],
 ];
 
 function heatColor(v) {
   v = Math.max(0, Math.min(1, v));
-  const stops = darkQuery.matches ? heatStopsDark : heatStopsLight;
-  for (let k = 1; k < stops.length; k++) {
-    const [p1, c1] = stops[k];
-    const [p0, c0] = stops[k - 1];
+  if (!darkQuery.matches) v = 1 - v;
+  for (let k = 1; k < heatStops.length; k++) {
+    const [p1, c1] = heatStops[k];
+    const [p0, c0] = heatStops[k - 1];
     if (v <= p1) {
       const a = (v - p0) / Math.max(1e-9, p1 - p0);
       const c = c0.map((x, j) => Math.round(x + (c1[j] - x) * a));
       return `rgb(${c[0]},${c[1]},${c[2]})`;
     }
   }
-  const c = stops[stops.length - 1][1];
+  const c = heatStops[heatStops.length - 1][1];
   return `rgb(${c[0]},${c[1]},${c[2]})`;
 }
 
