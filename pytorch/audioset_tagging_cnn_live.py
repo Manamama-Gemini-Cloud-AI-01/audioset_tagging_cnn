@@ -720,6 +720,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Live Sound Events</title>
 <style>
   :root {
@@ -735,18 +736,20 @@ PAGE_HTML = r"""<!DOCTYPE html>
     --now-line: rgba(0, 0, 0, 0.5);
     --class-lightness: 38%;
   }
-  :root[data-theme="dark"] {
-    color-scheme: dark;
-    --bg: #000;
-    --fg: #fff;
-    --muted: #a3a3a3;
-    --border: #d4d4d4;
-    --plot-bg: #000;
-    --frame: #525252;
-    --track: #262626;
-    --grid: rgba(255, 255, 255, 0.12);
-    --now-line: rgba(255, 255, 255, 0.7);
-    --class-lightness: 65%;
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --bg: #000;
+      --fg: #fff;
+      --muted: #a3a3a3;
+      --border: #d4d4d4;
+      --plot-bg: #000;
+      --frame: #525252;
+      --track: #262626;
+      --grid: rgba(255, 255, 255, 0.12);
+      --now-line: rgba(255, 255, 255, 0.7);
+      --class-lightness: 65%;
+    }
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--fg);
@@ -795,6 +798,7 @@ const labels = [];
 let rows = [];              // {t, p: Array(527) ints 0..1000}
 let meta = {history: 60, topK: 10, hz: 3.125};
 let lastSeq = -1;
+const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
 
 function cssVar(name, fallback) {
   const value = getComputedStyle(document.documentElement)
@@ -839,8 +843,7 @@ const heatStopsDark = [
 
 function heatColor(v) {
   v = Math.max(0, Math.min(1, v));
-  const stops = document.documentElement.dataset.theme === 'dark'
-    ? heatStopsDark : heatStopsLight;
+  const stops = darkQuery.matches ? heatStopsDark : heatStopsLight;
   for (let k = 1; k < stops.length; k++) {
     const [p1, c1] = stops[k];
     const [p0, c0] = stops[k - 1];
@@ -1044,22 +1047,15 @@ async function poll() {
   pollTimer = setTimeout(poll, 250);
 }
 
-const isAndroid = /Android/i.test(navigator.userAgent);
-const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
-
-function applyTheme() {
-  document.documentElement.dataset.theme =
-    (!isAndroid && darkQuery.matches) ? 'dark' : 'light';
+function onThemeChange() {
   if (rows.length) updateBars(rows[rows.length - 1]);
   draw();
 }
-if (!isAndroid) {
-  if (darkQuery.addEventListener) darkQuery.addEventListener('change', applyTheme);
-  else if (darkQuery.addListener) darkQuery.addListener(applyTheme);
-}
+if (darkQuery.addEventListener) darkQuery.addEventListener('change', onThemeChange);
+else if (darkQuery.addListener) darkQuery.addListener(onThemeChange);
 
 window.addEventListener('resize', draw);
-applyTheme();
+draw();
 poll();
 </script>
 </body>
