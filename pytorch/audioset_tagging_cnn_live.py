@@ -1077,7 +1077,8 @@ def _linux_capture_command(rate, channels):
     format assumes for a stream that does not start with a RIFF header.
     """
     if shutil.which('pw-record'):
-        return f'pw-record --raw --format s16 --rate {rate} --channels {channels} -'
+     # This errors:  --raw , on Compiled with libpipewire 1.0.5, so we remove it: 
+        return f'pw-record --format s16 --rate {rate} --channels {channels} -'
     if shutil.which('parec'):
         return f'parec --format=s16le --rate={rate} --channels={channels}'
     if shutil.which('arecord'):
