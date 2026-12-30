@@ -1012,7 +1012,7 @@ poll();
 
 
 class LiveHandler(BaseHTTPRequestHandler):
-    server_version = 'AudiosetLive/1.1.3'
+    server_version = 'AudiosetLive 1.1.3'
 
     def log_message(self, fmt, *args):
         pass
@@ -1076,13 +1076,20 @@ def _linux_capture_command(rate, channels):
     bare ALSA. All three write raw PCM to stdout, which is what the 'auto' input
     format assumes for a stream that does not start with a RIFF header.
     """
-    if shutil.which('pw-record'):
-     # This errors:  --raw , on Compiled with libpipewire 1.0.5, so we remove it: 
-        return f'pw-record --format s16 --rate {rate} --channels {channels} -'
-    if shutil.which('parec'):
-        return f'parec --format=s16le --rate={rate} --channels={channels}'
+
+    # This seems to be the right sequence, universal:         
     if shutil.which('arecord'):
         return f'arecord -q -f S16_LE -r {rate} -c {channels} -t raw -'
+        
+    if shutil.which('parec'):
+        return f'parec --format=s16le --rate={rate} --channels={channels}'
+        
+    if shutil.which('pw-record'):
+     # This errors:  --raw , on Compiled with libpipewire 1.0.5, so we put it at the end: 
+        return f'pw-record --format s16 --raw --rate {rate} --channels {channels} -'
+
+        
+        
     return None
 
 
