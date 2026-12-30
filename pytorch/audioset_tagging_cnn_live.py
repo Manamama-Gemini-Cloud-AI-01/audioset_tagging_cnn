@@ -735,6 +735,19 @@ PAGE_HTML = r"""<!DOCTYPE html>
     --now-line: rgba(0, 0, 0, 0.5);
     --class-lightness: 38%;
   }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #000;
+    --fg: #fff;
+    --muted: #a3a3a3;
+    --border: #d4d4d4;
+    --plot-bg: #000;
+    --frame: #525252;
+    --track: #262626;
+    --grid: rgba(255, 255, 255, 0.12);
+    --now-line: rgba(255, 255, 255, 0.7);
+    --class-lightness: 65%;
+  }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--fg);
          font: 14px/1.35 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
@@ -794,25 +807,50 @@ function classColor(i) {
   return `hsl(${(i * 137.508) % 360} 72% ${lightness})`;
 }
 
-const heatStops = [
-  [0.00, [255, 255, 255]],
-  [0.25, [6, 182, 212]],
-  [0.55, [250, 204, 21]],
-  [1.00, [239, 68, 68]],
+// Sequential multi-hue ramps with monotonic luminance (ColorBrewer YlOrRd):
+// light theme runs white -> yellow -> orange -> dark maroon (darkens on white
+// paper/eInk); dark theme is the reversed ramp anchored at pure black, so it
+// brightens from black -> maroon -> orange -> pale yellow on the black page.
+const heatStopsLight = [
+  [0.000, [255, 255, 255]],
+  [0.111, [255, 255, 204]],
+  [0.222, [255, 237, 160]],
+  [0.333, [254, 217, 118]],
+  [0.444, [254, 178, 76]],
+  [0.556, [253, 141, 60]],
+  [0.667, [252, 78, 42]],
+  [0.778, [227, 26, 28]],
+  [0.889, [189, 0, 38]],
+  [1.000, [128, 0, 38]],
+];
+
+const heatStopsDark = [
+  [0.000, [0, 0, 0]],
+  [0.111, [128, 0, 38]],
+  [0.222, [189, 0, 38]],
+  [0.333, [227, 26, 28]],
+  [0.444, [252, 78, 42]],
+  [0.556, [253, 141, 60]],
+  [0.667, [254, 178, 76]],
+  [0.778, [254, 217, 118]],
+  [0.889, [255, 237, 160]],
+  [1.000, [255, 255, 204]],
 ];
 
 function heatColor(v) {
   v = Math.max(0, Math.min(1, v));
-  for (let k = 1; k < heatStops.length; k++) {
-    const [p1, c1] = heatStops[k];
-    const [p0, c0] = heatStops[k - 1];
+  const stops = document.documentElement.dataset.theme === 'dark'
+    ? heatStopsDark : heatStopsLight;
+  for (let k = 1; k < stops.length; k++) {
+    const [p1, c1] = stops[k];
+    const [p0, c0] = stops[k - 1];
     if (v <= p1) {
       const a = (v - p0) / Math.max(1e-9, p1 - p0);
       const c = c0.map((x, j) => Math.round(x + (c1[j] - x) * a));
       return `rgb(${c[0]},${c[1]},${c[2]})`;
     }
   }
-  const c = heatStops[heatStops.length - 1][1];
+  const c = stops[stops.length - 1][1];
   return `rgb(${c[0]},${c[1]},${c[2]})`;
 }
 
@@ -1006,8 +1044,22 @@ async function poll() {
   pollTimer = setTimeout(poll, 250);
 }
 
+const isAndroid = /Android/i.test(navigator.userAgent);
+const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+
+function applyTheme() {
+  document.documentElement.dataset.theme =
+    (!isAndroid && darkQuery.matches) ? 'dark' : 'light';
+  if (rows.length) updateBars(rows[rows.length - 1]);
+  draw();
+}
+if (!isAndroid) {
+  if (darkQuery.addEventListener) darkQuery.addEventListener('change', applyTheme);
+  else if (darkQuery.addListener) darkQuery.addListener(applyTheme);
+}
+
 window.addEventListener('resize', draw);
-draw();
+applyTheme();
 poll();
 </script>
 </body>
