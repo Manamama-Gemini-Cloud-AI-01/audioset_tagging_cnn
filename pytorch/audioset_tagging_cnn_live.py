@@ -1051,7 +1051,7 @@ poll();
 
 
 class LiveHandler(BaseHTTPRequestHandler):
-    server_version = 'AudiosetLive 1.1.3'
+    server_version = 'AudiosetLive 1.2.1'
 
     def log_message(self, fmt, *args):
         pass
