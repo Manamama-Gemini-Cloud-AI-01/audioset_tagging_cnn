@@ -722,16 +722,42 @@ PAGE_HTML = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Live Sound Events</title>
 <style>
-  :root { color-scheme: light; }
+  :root {
+    color-scheme: light dark;
+    --bg: #fff;
+    --fg: #000;
+    --muted: #475569;
+    --border: #000;
+    --plot-bg: #fff;
+    --frame: #000;
+    --track: #ddd;
+    --grid: rgba(0, 0, 0, 0.12);
+    --now-line: rgba(0, 0, 0, 0.5);
+    --class-lightness: 38%;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0b1020;
+      --fg: #e2e8f0;
+      --muted: #94a3b8;
+      --border: #1f2937;
+      --plot-bg: #0f172a;
+      --frame: #334155;
+      --track: #1e293b;
+      --grid: rgba(148, 163, 184, 0.12);
+      --now-line: rgba(147, 197, 253, 0.6);
+      --class-lightness: 62%;
+    }
+  }
   * { box-sizing: border-box; }
-  body { margin: 0; background: #fff; color: #000;
+  body { margin: 0; background: var(--bg); color: var(--fg);
          font: 14px/1.35 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
   header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px;
-           padding: 10px 14px; border-bottom: 1px solid #000; }
+           padding: 10px 14px; border-bottom: 1px solid var(--border); }
   h1 { font-size: 16px; margin: 0; }
   #clock { font-variant-numeric: tabular-nums; font-weight: 600; }
-  #status { font-size: 12px; padding: 2px 8px; border: 1px solid #000; }
-  #status.bad { background: #000; color: #fff; }
+  #status { font-size: 12px; padding: 2px 8px; border: 1px solid var(--border); }
+  #status.bad { background: var(--fg); color: var(--bg); border-color: var(--fg); }
   main { padding: 10px 14px 16px; display: grid; gap: 10px; }
   #bars { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
           gap: 4px 12px; min-height: 26px; }
@@ -740,11 +766,11 @@ PAGE_HTML = r"""<!DOCTYPE html>
   .barName { white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
              font-size: 12px; }
   .barVal { text-align: right; font-variant-numeric: tabular-nums; font-size: 12px; }
-  .barTrack { grid-column: 1 / -1; height: 4px; background: #ddd; }
+  .barTrack { grid-column: 1 / -1; height: 4px; background: var(--track); }
   .barFill { height: 100%; }
   canvas { width: 100%; height: clamp(250px, 46vh, 420px); display: block;
-           border: 1px solid #000; }
-  .hint { font-size: 11px; margin: 0; }
+           border: 1px solid var(--border); background: var(--plot-bg); }
+  .hint { font-size: 11px; margin: 0; color: var(--muted); }
 </style>
 
 </head>
@@ -770,14 +796,27 @@ const labels = [];
 let rows = [];              // {t, p: Array(527) ints 0..1000}
 let meta = {history: 60, topK: 10, hz: 3.125};
 let lastSeq = -1;
+const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
 
-//   return `hsl(${(i * 137.508) % 360} 72% 62%)`;
-
-function classColor(i) {
-  return `hsl(${(i * 137.508) % 360} 72% 62%)`;
+function cssVar(name, fallback) {
+  const value = getComputedStyle(document.documentElement)
+    .getPropertyValue(name).trim();
+  return value || fallback;
 }
 
-const heatStops = [
+function classColor(i) {
+  const lightness = cssVar('--class-lightness', '38%');
+  return `hsl(${(i * 137.508) % 360} 72% ${lightness})`;
+}
+
+const heatStopsLight = [
+  [0.00, [255, 255, 255]],
+  [0.25, [6, 182, 212]],
+  [0.55, [250, 204, 21]],
+  [1.00, [239, 68, 68]],
+];
+
+const heatStopsDark = [
   [0.00, [11, 18, 32]],
   [0.18, [29, 78, 216]],
   [0.42, [6, 182, 212]],
@@ -785,9 +824,9 @@ const heatStops = [
   [1.00, [239, 68, 68]],
 ];
 
-
 function heatColor(v) {
   v = Math.max(0, Math.min(1, v));
+  const heatStops = darkQuery.matches ? heatStopsDark : heatStopsLight;
   for (let k = 1; k < heatStops.length; k++) {
     const [p1, c1] = heatStops[k];
     const [p0, c0] = heatStops[k - 1];
@@ -797,18 +836,9 @@ function heatColor(v) {
       return `rgb(${c[0]},${c[1]},${c[2]})`;
     }
   }
-  return 'rgb(239,68,68)';
+  const c = heatStops[heatStops.length - 1][1];
+  return `rgb(${c[0]},${c[1]},${c[2]})`;
 }
-
-
-
-
-function heatColor_black_white(v) {   // 0 = white, 1 = black
-  const g = Math.round(255 * (1 - Math.max(0, Math.min(1, v))));
-  return `rgb(${g},${g},${g})`;
-}
-
-
 
 function fitText(text, maxW) {
   if (ctx.measureText(text).width <= maxW) return text;
@@ -866,10 +896,8 @@ function draw() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const W = rect.width, H = rect.height;
   ctx.clearRect(0, 0, W, H);
-  ctx.fillStyle = '#0f172a';
-  ctx.fillRect(0, 0, W, H);
   if (!rows.length || !labels.length) {
-    ctx.fillStyle = '#64748b';
+    ctx.fillStyle = cssVar('--muted', '#64748b');
     ctx.font = '13px system-ui, sans-serif';
     ctx.fillText('Waiting for audio…', 14, 28);
     return;
@@ -921,14 +949,14 @@ function draw() {
     }
   }
   // current-time line
-  ctx.fillStyle = 'rgba(147,197,253,0.6)';
+  ctx.fillStyle = cssVar('--now-line', 'rgba(147,197,253,0.6)');
   ctx.fillRect(left + plotW - 1.5, topPad, 1.5, plotH);
   ctx.restore();
 
   // Row separators + labels.
   for (let j = 0; j < k; j++) {
     const y = topPad + j * rowH;
-    ctx.strokeStyle = 'rgba(148,163,184,0.12)';
+    ctx.strokeStyle = cssVar('--grid', 'rgba(148,163,184,0.12)');
     ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(left + plotW, y); ctx.stroke();
     const idx = chosen[j];
     ctx.fillStyle = classColor(idx);
@@ -937,11 +965,11 @@ function draw() {
     ctx.fillText(fitText(labels[idx], Math.max(10, left - 8)),
                  left - 5, y + rowH / 2);
   }
-  ctx.strokeStyle = '#334155';
+  ctx.strokeStyle = cssVar('--frame', '#334155');
   ctx.strokeRect(left, topPad, plotW, plotH);
 
   // Time ticks (relative seconds, ending at 'now').
-  ctx.fillStyle = '#64748b';
+  ctx.fillStyle = cssVar('--muted', '#64748b');
   ctx.font = '11px system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
@@ -1001,6 +1029,13 @@ async function poll() {
   }
   pollTimer = setTimeout(poll, 250);
 }
+
+function onThemeChange() {
+  if (rows.length) updateBars(rows[rows.length - 1]);
+  draw();
+}
+if (darkQuery.addEventListener) darkQuery.addEventListener('change', onThemeChange);
+else if (darkQuery.addListener) darkQuery.addListener(onThemeChange);
 
 window.addEventListener('resize', draw);
 draw();
