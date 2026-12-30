@@ -723,7 +723,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
 <title>Live Sound Events</title>
 <style>
   :root {
-    color-scheme: light dark;
+    color-scheme: light;
     --bg: #fff;
     --fg: #000;
     --muted: #475569;
@@ -734,20 +734,6 @@ PAGE_HTML = r"""<!DOCTYPE html>
     --grid: rgba(0, 0, 0, 0.12);
     --now-line: rgba(0, 0, 0, 0.5);
     --class-lightness: 38%;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #0b1020;
-      --fg: #e2e8f0;
-      --muted: #94a3b8;
-      --border: #1f2937;
-      --plot-bg: #0f172a;
-      --frame: #334155;
-      --track: #1e293b;
-      --grid: rgba(148, 163, 184, 0.12);
-      --now-line: rgba(147, 197, 253, 0.6);
-      --class-lightness: 62%;
-    }
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--fg);
@@ -796,7 +782,6 @@ const labels = [];
 let rows = [];              // {t, p: Array(527) ints 0..1000}
 let meta = {history: 60, topK: 10, hz: 3.125};
 let lastSeq = -1;
-const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
 
 function cssVar(name, fallback) {
   const value = getComputedStyle(document.documentElement)
@@ -809,24 +794,15 @@ function classColor(i) {
   return `hsl(${(i * 137.508) % 360} 72% ${lightness})`;
 }
 
-const heatStopsLight = [
+const heatStops = [
   [0.00, [255, 255, 255]],
   [0.25, [6, 182, 212]],
   [0.55, [250, 204, 21]],
   [1.00, [239, 68, 68]],
 ];
 
-const heatStopsDark = [
-  [0.00, [11, 18, 32]],
-  [0.18, [29, 78, 216]],
-  [0.42, [6, 182, 212]],
-  [0.68, [250, 204, 21]],
-  [1.00, [239, 68, 68]],
-];
-
 function heatColor(v) {
   v = Math.max(0, Math.min(1, v));
-  const heatStops = darkQuery.matches ? heatStopsDark : heatStopsLight;
   for (let k = 1; k < heatStops.length; k++) {
     const [p1, c1] = heatStops[k];
     const [p0, c0] = heatStops[k - 1];
@@ -897,7 +873,7 @@ function draw() {
   const W = rect.width, H = rect.height;
   ctx.clearRect(0, 0, W, H);
   if (!rows.length || !labels.length) {
-    ctx.fillStyle = cssVar('--muted', '#64748b');
+    ctx.fillStyle = cssVar('--muted', '#475569');
     ctx.font = '13px system-ui, sans-serif';
     ctx.fillText('Waiting for audio…', 14, 28);
     return;
@@ -949,14 +925,14 @@ function draw() {
     }
   }
   // current-time line
-  ctx.fillStyle = cssVar('--now-line', 'rgba(147,197,253,0.6)');
+  ctx.fillStyle = cssVar('--now-line', 'rgba(0,0,0,0.5)');
   ctx.fillRect(left + plotW - 1.5, topPad, 1.5, plotH);
   ctx.restore();
 
   // Row separators + labels.
   for (let j = 0; j < k; j++) {
     const y = topPad + j * rowH;
-    ctx.strokeStyle = cssVar('--grid', 'rgba(148,163,184,0.12)');
+    ctx.strokeStyle = cssVar('--grid', 'rgba(0,0,0,0.12)');
     ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(left + plotW, y); ctx.stroke();
     const idx = chosen[j];
     ctx.fillStyle = classColor(idx);
@@ -965,11 +941,11 @@ function draw() {
     ctx.fillText(fitText(labels[idx], Math.max(10, left - 8)),
                  left - 5, y + rowH / 2);
   }
-  ctx.strokeStyle = cssVar('--frame', '#334155');
+  ctx.strokeStyle = cssVar('--frame', '#000');
   ctx.strokeRect(left, topPad, plotW, plotH);
 
   // Time ticks (relative seconds, ending at 'now').
-  ctx.fillStyle = cssVar('--muted', '#64748b');
+  ctx.fillStyle = cssVar('--muted', '#475569');
   ctx.font = '11px system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
@@ -1029,13 +1005,6 @@ async function poll() {
   }
   pollTimer = setTimeout(poll, 250);
 }
-
-function onThemeChange() {
-  if (rows.length) updateBars(rows[rows.length - 1]);
-  draw();
-}
-if (darkQuery.addEventListener) darkQuery.addEventListener('change', onThemeChange);
-else if (darkQuery.addListener) darkQuery.addListener(onThemeChange);
 
 window.addEventListener('resize', draw);
 draw();
