@@ -1288,20 +1288,35 @@ def sound_event_detection(args):
     gs = fig.add_gridspec(2, 1, height_ratios=[1, 1], left=left_frac, right=1.0, top=0.95, bottom=0.08, hspace=0.05)
     axs = [fig.add_subplot(gs[0]), fig.add_subplot(gs[1])]
 
-    axs[0].matshow(np.log(stft + 1e-10), origin='lower', aspect='auto', cmap='jet')
+    # Matplotlib's resampling of the full 513 x 73696 spectrogram down to a
+    # ~1280 px figure spiked RAM to ~2.5 GB on Android. Keep at most two
+    # display columns per figure pixel (max-pooled, so brief sounds survive);
+    # the PNG cannot show more detail anyway, and the array becomes ~30x smaller.
+    max_vis_columns = 2 * fig_width_px
+    col_step = max(1, int(np.ceil(frames_num / max_vis_columns)))
+    vis_starts = np.arange(0, frames_num, col_step)
+    stft_vis = np.maximum.reduceat(stft[:, :frames_num], vis_starts, axis=1)
+    event_vis = np.maximum.reduceat(top_result_mat, vis_starts, axis=0).T
+    ncols = stft_vis.shape[1]
+
+    axs[0].matshow(np.log(stft_vis + 1e-10), origin='lower', aspect='auto', cmap='jet')
     axs[0].set_ylabel('Freq bins', fontsize=14); axs[0].set_title('Spectrogram and Eventogram', fontsize=14)
-    axs[1].matshow(top_result_mat.T, origin='upper', aspect='auto', cmap='jet', vmin=0, vmax=1)
+    axs[1].matshow(event_vis, origin='upper', aspect='auto', cmap='jet', vmin=0, vmax=1)
 
     tick_interval = max(5, int(duration / 20))
     x_ticks = np.arange(0, frames_num, effective_ui_fps * tick_interval)
-    axs[1].xaxis.set_ticks(x_ticks)
+    axs[1].xaxis.set_ticks(x_ticks / col_step)
     axs[1].xaxis.set_ticklabels([int(t / effective_ui_fps) for t in x_ticks], rotation=45, ha='right', fontsize=10)
-    axs[1].set_xlim(0, frames_num); axs[1].set_yticks(np.arange(0, top_k)); axs[1].set_yticklabels(top_labels, fontsize=14)
+    axs[0].set_xlim(-0.5, ncols - 0.5)
+    axs[1].set_xlim(-0.5, ncols - 0.5); axs[1].set_yticks(np.arange(0, top_k)); axs[1].set_yticklabels(top_labels, fontsize=14)
     axs[1].yaxis.grid(color='k', linestyle='solid', linewidth=0.3, alpha=0.3)
     axs[1].set_xlabel('Seconds', fontsize=14); axs[1].xaxis.set_ticks_position('bottom')
     
     plt.savefig(fig_path, bbox_inches='tight', pad_inches=0); plt.close(fig)
     print(f'Saved eventogram PNG to: \033[1;34m{fig_path}\033[1;0m')
+    if not args.dynamic_eventogram:
+        # ~150 MB for a 6.5-hour file; only dynamic video rendering needs it later.
+        del stft
 
     stage('dashboard')
     print("📊  Generating interactive Plotly dashboard (All Classes)…")
@@ -1317,9 +1332,6 @@ def sound_event_detection(args):
     # generated HTML byte-stable across reruns (clean diffs, same colours).
     legend_order = sorted(range(len(labels)),
                           key=lambda i: (labels[i].casefold(), labels[i]))
-    traces_data = [{"name": labels[idx],
-                    "y": np.round(framewise_output[:frames_num, idx], 4).tolist()}
-                   for idx in legend_order]
 
     # Build tick labels
     max_time = max(times) if times else 0
@@ -1327,12 +1339,35 @@ def sound_event_detection(args):
     tick_vals = list(range(0, int(max_time) + tick_interval, tick_interval))
     tick_text = [str(datetime.timedelta(seconds=v)) for v in tick_vals]
 
-    json_payload = json.dumps({
-        "times": times,
-        "traces": traces_data,
-        "tick_vals": tick_vals,
-        "tick_text": tick_text
-    })
+    def write_dashboard_data(handle):
+        """Stream the Plotly data object to disk one class at a time.
+
+        Building the old `traces_data` list first meant 38.8 million Python
+        floats (~1.2 GB for this 6.5-hour file), then json.dumps kept a second
+        ~0.3 GB copy of the whole document as one string. That is what got
+        the process killed here during the write. A single class column is
+        only a few MB and is released before the next class.
+        """
+        handle.write('{"times":')
+        json.dump(times, handle, separators=(',', ':'))
+        handle.write(',"tick_vals":')
+        json.dump(tick_vals, handle, separators=(',', ':'))
+        handle.write(',"tick_text":')
+        json.dump(tick_text, handle, separators=(',', ':'))
+        handle.write(',"traces":[')
+        for pos, idx in enumerate(legend_order):
+            if pos:
+                handle.write(',')
+            handle.write('{"name":')
+            json.dump(labels[idx], handle)
+            handle.write(',"y":')
+            # Round in float64, not float32: float32 0.0001 serialises as
+            # 9.999999747378752e-05 and made the HTML more than twice as big.
+            column = np.round(framewise_output[:frames_num, idx].astype(np.float64), 4)
+            json.dump(column.tolist(), handle, separators=(',', ':'))
+            handle.write('}')
+        handle.write(']}')
+
     plotly_js = pyo.get_plotlyjs()
     rel_audio_path = os.path.relpath(source_media, output_dir)
 
@@ -1479,7 +1514,7 @@ def sound_event_detection(args):
     
     <div id="plot"></div>
     <script type="text/javascript">
-        const data = {json_payload};
+        const data = __DASHBOARD_DATA__;
         // Thresholds live in one place in the Python source (THRESHOLDS) and are
         // injected here, so the dashboard can never drift from the CSV/JSON gates.
         const TH = {json.dumps(THRESHOLDS)};
@@ -1540,7 +1575,11 @@ def sound_event_detection(args):
     </body>
     </html>
     """
-    with open(html_dashboard_path, 'w', encoding='utf-8') as f: f.write(html_content)
+    html_head, html_tail = html_content.split('__DASHBOARD_DATA__')
+    with open(html_dashboard_path, 'w', encoding='utf-8') as f:
+        f.write(html_head)
+        write_dashboard_data(f)
+        f.write(html_tail)
     print(f'Saved interactive dashboard to: \033[1;34m{html_dashboard_path}\033[1;0m')
 
     stage('summary')
@@ -1988,9 +2027,16 @@ def build_parser():
 
 def print_banner(input_hint):
 
-    print(f"Eventogrammer, version 6.19.1")
+    print(f"Eventogrammer, version 6.20.0")
     print(f"Adaptation of: https://github.com/qiuqiangkong/audioset_tagging_cnn")
     print(f"Recent Material Changes:")
+    print(f"* Version 6.20.0 — out-of-memory fixes for visualization on long files:")
+    print(f"  the Plotly data is streamed to HTML one class at a time instead of")
+    print(f"  building ~39 million Python floats and one giant JSON string in RAM.")
+    print(f"  Values are rounded in float64 so they serialize compactly; the 150 MB")
+    print(f"  spectrogram array is freed before the dashboard when no dynamic video")
+    print(f"  needs it; and the static eventogram PNG max-pools its plot data to at")
+    print(f"  most two columns per figure pixel (was ~2.5 GB of rendering memory).")
     print(f"* Version 6.19.1 — fixed the UI row-buffer headroom for 30-second chunks:")
     print(f"  the per-chunk rounding surplus accumulates across chunks, so long files")
     print(f"  could drop their final seconds with a 'RAM buffer full' warning. Sizing")
@@ -2033,7 +2079,8 @@ def print_banner(input_hint):
     print(f"Performance & Stability:")
     print(f"* Memory: 30-second inference chunks keep peak memory low on Android.")
     print(f"  The model only uses nearby sound, so this does not hurt the middle of a")
-    print(f"  chunk; it only means more cut edges.")
+    print(f"  chunk; it only means more cut edges. The dashboard HTML is streamed one")
+    print(f"  class at a time instead of holding every class as Python floats in RAM.")
     print(f"* Processing ratio: ~15s audio per 1s CPU time for long files with no viz;")
     print(f"  short tracks with every artifact (PNG+HTML+CSV+JSON) land near 5s per 1s CPU,")
     print(f"  because the per-file CBR transcode (~5s CPU) then dominates.")
