@@ -28,6 +28,8 @@ import sys
 import re
 import traceback
 import atexit
+# PyTorch is the only OpenMP thread-pool consumer in this pipeline.
+os.environ.setdefault("OMP_NUM_THREADS", "2")
 import numpy as np
 import argparse
 import matplotlib
@@ -1049,8 +1051,14 @@ def sound_event_detection(args):
     duration_str = str(datetime.timedelta(seconds=int(duration))) if duration else "?"
     print(f"⏲  🗃️  File duration: \033[1;34m{duration_str}\033[0m")
     
-    # Calculate chunk size in native samples
-    chunk_duration = 180  # 3 minutes
+    # Calculate chunk size in native samples.
+    # Keep each chunk short so the model's working memory stays bounded.
+    # The model only uses a few seconds of nearby sound for each moment, so
+    # longer chunks mainly mean fewer cut edges; they do not improve the middle
+    # of a chunk. At this sample rate, a 30-second chunk used about 0.5 GB of
+    # extra memory and fit safely, while a 180-second chunk needed about 3 GB
+    # and ran out of memory on Android during the first chunk.
+    chunk_duration = 30
     native_chunk_samples = int(chunk_duration * native_sr)
 
     # The real clock is the model's DECISION rate, not the hop rate: 2**5 time
@@ -1974,9 +1982,15 @@ def build_parser():
 
 def print_banner(input_hint):
 
-    print(f"Eventogrammer, version 6.18.1")
+    print(f"Eventogrammer, version 6.19.0")
     print(f"Adaptation of: https://github.com/qiuqiangkong/audioset_tagging_cnn")
     print(f"Recent Material Changes:")
+    print(f"* Version 6.19.0 — out-of-memory fix for long files on Android: inference")
+    print(f"  now uses 30-second chunks instead of 3-minute chunks. The model's working")
+    print(f"  memory grows with chunk length; 30 s fits safely here, while 3 min ran out")
+    print(f"  of memory before the first chunk finished. Only nearby seconds matter for")
+    print(f"  each moment, so shorter chunks do not reduce accuracy in the middle. The")
+    print(f"  OpenMP worker pool is also capped at 2 threads to keep CPU use modest.")
     print(f"* Checkpoints saved before PyTorch 1.6 load again: the Model Loading stage")
     print(f"  passed weights_only=False for legacy pickle .pth files, instead of dying")
     print(f"  on the official PANNs weights. (torch 2.6 made weights_only=True the")
@@ -2007,6 +2021,9 @@ def print_banner(input_hint):
     print()
 
     print(f"Performance & Stability:")
+    print(f"* Memory: 30-second inference chunks keep peak memory low on Android.")
+    print(f"  The model only uses nearby sound, so this does not hurt the middle of a")
+    print(f"  chunk; it only means more cut edges. OpenMP is capped at 2 threads.")
     print(f"* Processing ratio: ~15s audio per 1s CPU time for long files with no viz;")
     print(f"  short tracks with every artifact (PNG+HTML+CSV+JSON) land near 5s per 1s CPU,")
     print(f"  because the per-file CBR transcode (~5s CPU) then dominates.")
