@@ -35,7 +35,7 @@ The script operates in a single mode: `sound_event_detection`. The process is as
 
 1. **Model Loading:** It loads the specified PANNs model (e.g., `Cnn14_DecisionLevelMax`) and the pretrained weights from the checkpoint file.
 2. **Audio Loading & Resampling:** It uses `torchcodec` (falling back to `torchaudio`) to decode the audio, converts it to mono, and resamples it to the model's required sample rate (e.g., 32000 Hz).
-3. **Chunked Processing:** To handle long audio files without running out of memory, the script processes the audio in 3-minute chunks. It iterates through the waveform, feeding each chunk to the model.
+3. **Chunked Processing:** To handle long audio files without running out of memory, the script processes the audio in 30-second chunks (180 s before v6.19.0). It iterates through the waveform, feeding each chunk to the model.
 4. **Inference:** For each chunk, the model outputs a `framewise_output` tensor, which is a matrix of `(time_steps, classes_num)` containing the probability of each of the 527 sound classes for each frame.
 5. **Max-Pooling to the Master Grid:** Each chunk's raw frames are max-pooled down to the single `--ui_fps` grid (peak-preserving, so short transients survive) and written simultaneously to the HDF5 master and to the in-RAM buffer, so the two cannot diverge. The grid is **the model's decision clock** (default 3.125 Hz = 32 hops per row), not the hop clock: pooling a multiple of `interpolate_ratio` keeps whole decisions per row instead of straddling 1.6 of them, which is what 5 Hz did before v6.17.
 
@@ -142,7 +142,7 @@ By analyzing the **Deltas** (Attack/Decay) and **Skips** (Steady state), an AI o
 
 - **Execution Context:** No `cd` and no shell wrapper. `utils/config.py` anchors `metadata/class_labels_indices.csv` to its own location, and the inference script anchors the dashboard launcher and the docs template to `PROJECT_ROOT`, so it can be invoked from any working directory and from any clone. (The deleted `audio_me.sh` existed only to `cd` there and to supply `--cuda`/model/checkpoint defaults; those defaults now live in `build_parser()`.)
 - **Eventogram X-Axis Alignment:** The alignment of the animated marker with the static eventogram image is achieved by dynamically calculating the plot's left margin based on the pixel width of the y-axis labels, and then using those same fractional coordinates to guide the marker's animation. This ensures perfect synchronization.
-- **Memory Management:** The use of 3-minute chunks for inference is a key feature that allows the script to process very large files without consuming excessive RAM.
+- **Memory Management:** The use of 30-second chunks for inference (shortened from 3 minutes in v6.19.0) bounds the model's peak working memory on RAM-limited devices such as Android/Termux phones, allowing very large files to be processed without running out of RAM.
 - **Auto-Sanitization:** The script includes a "Sanitary Gate" that automatically uses FFmpeg to transcode corrupt audio streams (e.g., missing MPEG headers) into clean PCM format before loading.
 
 ## 7. Usage Example
