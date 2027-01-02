@@ -1051,7 +1051,7 @@ poll();
 
 
 class LiveHandler(BaseHTTPRequestHandler):
-    server_version = 'AudiosetLive 1.2.1'
+    server_version = 'AudiosetLive 1.2.3'
 
     def log_message(self, fmt, *args):
         pass
@@ -1173,13 +1173,13 @@ def build_parser():
 
     p.add_argument('--window', type=float, default=2.56,
                    help='Rolling model window in seconds (snapped to 0.32 s decisions).')
-    p.add_argument('--step', type=float, default=0.32,
-                   help='Minimum wall time between inference runs in seconds.')
+    p.add_argument('--step', type=float, default=1,
+                   help='Minimum wall time between inference runs in seconds. Biggest CPU power saver')
     p.add_argument('--edge', type=float, default=0.32,
                    help='Future context margin withheld from emitted decisions (seconds).')
     p.add_argument('--history', type=float, default=60.0,
                    help='Visible rolling history in the graph (seconds).')
-    p.add_argument('--top-k', type=int, default=10,
+    p.add_argument('--top-k', type=int, default=12,
                    help='Number of class rows in the scrolling heatmap.')
 
     p.add_argument('--host', default='127.0.0.1', help='HTTP bind address.')
